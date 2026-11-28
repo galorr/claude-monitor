@@ -428,3 +428,25 @@ Interactive sessions are unaffected. Headless runs are not a target of this app.
   second line under it (user's call: folder first); no title → the row is as before. Same
   order in the History window. Notification titles use the title (subtitle keeps
   folder · branch). Synced to Mongo as `title`.
+
+## D-020 — Say when macOS drops the notifications
+- **Problem:** from 31 Oct to 28 Nov no banner was shown: the permission for the app was
+  "denied" in System Settings (`granted=false status=1` at every launch), while the log kept
+  writing `notified: …`. `UNUserNotificationCenter.add` reports no error for a notification
+  the system drops, and nothing in the panel said so. What flipped the permission is not
+  known (it happened during the D-017 icon work).
+- **Check:** `NotificationPermission` (Core, pure) is derived from the system's settings:
+  `allowed`, `denied`, `notDetermined` (prompt never answered), `hidden` (allowed, but banners
+  off and not kept in Notification Center), `unavailable` (no .app bundle). The Notifier reads
+  the settings at launch, before every post, and whenever a window of the app becomes key
+  (the permission changes in System Settings, behind the app's back).
+- **Shown:** an orange line under the panel header and under the Notifications toggle in
+  Settings, with a button: "Open Settings" (System Settings → Notifications, on the app's
+  entry: `x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=<bundle id>`)
+  or "Allow…" (the system prompt again) when it was never answered. No line when
+  notifications are turned off in the app's own settings.
+- **Log:** a post that would be dropped is not sent and is logged as
+  `notification not shown (<why>): <id>`; `notified:` now means it was handed to a system
+  that shows it. The launch line is `notifications: <state>` and is repeated only on a change.
+  Skipping the post also stops the thumbnail copies piling up in the temp folder (an
+  attachment's file is only taken over by the system when the notification is delivered).
