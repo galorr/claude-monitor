@@ -9,72 +9,118 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
 
     private let log: AppLog
     private let onOpen: @MainActor (String) -> Void
+    private let onPermission: @MainActor (NotificationPermission) -> Void
+    private let lock = NSLock()
+    private var lastPermission: NotificationPermission?
     private var center: UNUserNotificationCenter? {
         Bundle.main.bundleIdentifier == nil ? nil : UNUserNotificationCenter.current()
     }
 
-    init(log: AppLog, onOpen: @escaping @MainActor (String) -> Void) {
+    init(log: AppLog, onOpen: @escaping @MainActor (String) -> Void,
+         onPermission: @escaping @MainActor (NotificationPermission) -> Void) {
         self.log = log
         self.onOpen = onOpen
+        self.onPermission = onPermission
         super.init()
     }
 
     /// Call once the app has finished launching: an authorization request made
     /// earlier (from App.init) is refused with "not allowed" and never prompts.
     func start() {
+        center?.delegate = self
+        requestAuthorization()
+    }
+
+    /// Shows the system prompt if it was never answered; otherwise only re-reads the settings.
+    func requestAuthorization() {
         guard let center else {
-            log.log("notifications unavailable: not running from the .app bundle")
+            report(.unavailable)
             return
         }
-        center.delegate = self
-        center.requestAuthorization(options: [.alert, .sound]) { [log] granted, error in
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self, log] _, error in
             if let error { log.log("notification authorization failed: \(error)") }
-            UNUserNotificationCenter.current().getNotificationSettings { settings in
-                log.log("notifications: granted=\(granted) status=\(settings.authorizationStatus.rawValue)")
+            self?.refreshPermission()
+        }
+    }
+
+    /// Re-reads what System Settings allows and reports a change (D-020).
+    func refreshPermission() {
+        checkPermission { _ in }
+    }
+
+    private func checkPermission(_ then: @escaping @Sendable (NotificationPermission) -> Void) {
+        guard let center else {
+            report(.unavailable)
+            then(.unavailable)
+            return
+        }
+        center.getNotificationSettings { [weak self] settings in
+            let permission = NotificationPermission(settings)
+            self?.report(permission)
+            then(permission)
+        }
+    }
+
+    private func report(_ permission: NotificationPermission) {
+        lock.lock()
+        let changed = lastPermission != permission
+        lastPermission = permission
+        lock.unlock()
+        guard changed else { return }
+        log.log("notifications: \(permission.logLabel)")
+        let onPermission = onPermission
+        Task { @MainActor in onPermission(permission) }
+    }
+
+    /// Posts only when macOS will show it. `add` reports no error for a notification
+    /// the system drops, so the log would claim "notified" for banners nobody saw (D-020).
+    private func deliver(_ label: String, _ makeRequest: @escaping @Sendable () -> UNNotificationRequest) {
+        checkPermission { [log] permission in
+            guard permission.delivers else {
+                log.log("notification not shown (\(permission.logLabel)): \(label)")
+                return
+            }
+            UNUserNotificationCenter.current().add(makeRequest()) { error in
+                log.log(error.map { "notification failed (\(label)): \($0)" } ?? "notified: \(label)")
             }
         }
     }
 
     func post(_ session: Session) {
-        guard let center else { return }
-        let text = NotificationPolicy.content(for: session)
-        let content = UNMutableNotificationContent()
-        content.title = text.title
-        content.subtitle = text.subtitle
-        content.body = text.body
-        content.sound = .default
-        content.threadIdentifier = session.id
-        content.userInfo = [Self.sessionIdKey: session.id]
-        // A state-coloured thumbnail: the banner shows what kind of attention it wants (D-017).
-        if let attachment = NotificationIcons.attachment(for: session.state) {
-            content.attachments = [attachment]
-        }
-        // One per session+state: a newer one replaces an older one instead of stacking.
-        let request = UNNotificationRequest(identifier: "\(session.id).\(session.state.rawValue)",
-                                            content: content, trigger: nil)
-        let label = "\(session.id) \(session.state.rawValue)"
-        center.add(request) { [log] error in
-            log.log(error.map { "notification failed (\(label)): \($0)" } ?? "notified: \(label)")
+        deliver("\(session.id) \(session.state.rawValue)") {
+            let text = NotificationPolicy.content(for: session)
+            let content = UNMutableNotificationContent()
+            content.title = text.title
+            content.subtitle = text.subtitle
+            content.body = text.body
+            content.sound = .default
+            content.threadIdentifier = session.id
+            content.userInfo = [Self.sessionIdKey: session.id]
+            // A state-coloured thumbnail: the banner shows what kind of attention it wants (D-017).
+            if let attachment = NotificationIcons.attachment(for: session.state) {
+                content.attachments = [attachment]
+            }
+            // One per session+state: a newer one replaces an older one instead of stacking.
+            return UNNotificationRequest(identifier: "\(session.id).\(session.state.rawValue)",
+                                         content: content, trigger: nil)
         }
     }
 
     /// A process alert (D-018). Clicking it opens the session that started the process.
     func post(_ alert: ProcessAlert) {
-        guard let center else { return }
-        let text = alert.content(now: Date())
-        let content = UNMutableNotificationContent()
-        content.title = text.title
-        content.subtitle = text.subtitle
-        content.body = text.body
-        content.sound = .default
-        if let id = alert.group.sessionId {
-            content.threadIdentifier = id
-            content.userInfo = [Self.sessionIdKey: id]
-        }
-        if let attachment = NotificationIcons.attachment(for: alert.kind) { content.attachments = [attachment] }
-        let request = UNNotificationRequest(identifier: alert.id, content: content, trigger: nil)
-        center.add(request) { [log] error in
-            log.log(error.map { "notification failed (\(alert.id)): \($0)" } ?? "notified: \(alert.id)")
+        deliver(alert.id) {
+            let text = alert.content(now: Date())
+            let content = UNMutableNotificationContent()
+            content.title = text.title
+            content.subtitle = text.subtitle
+            content.body = text.body
+            content.sound = .default
+            if let id = alert.group.sessionId {
+                content.threadIdentifier = id
+                content.userInfo = [Self.sessionIdKey: id]
+            }
+            if let attachment = NotificationIcons.attachment(for: alert.kind) { content.attachments = [attachment] }
+            return UNNotificationRequest(identifier: alert.id, content: content, trigger: nil)
         }
     }
 
@@ -97,6 +143,19 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
         let onOpen = onOpen
         if let id { Task { @MainActor in onOpen(id) } }
         completionHandler()
+    }
+}
+
+extension NotificationPermission {
+    init(_ settings: UNNotificationSettings) {
+        let authorization: Authorization = switch settings.authorizationStatus {
+        case .notDetermined: .notDetermined
+        case .denied: .denied
+        default: .authorized
+        }
+        self.init(authorization: authorization,
+                  showsBanner: settings.alertSetting == .enabled && settings.alertStyle != .none,
+                  showsInCenter: settings.notificationCenterSetting == .enabled)
     }
 }
 

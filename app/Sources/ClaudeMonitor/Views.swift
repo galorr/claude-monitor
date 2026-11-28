@@ -46,6 +46,11 @@ struct SessionListView: View {
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
             }
+            if let warning = model.notificationWarning {
+                NotificationWarning(text: warning, fixLabel: model.notificationFixLabel) { model.fixNotifications() }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
             Divider()
             if model.sessions.isEmpty && model.tasks.isEmpty && model.artifacts.isEmpty && model.processTabs.isEmpty {
                 EmptyState(hooksHealthy: model.hookStatus.isHealthy, eventsFile: model.paths.eventsFile.path)
@@ -235,6 +240,9 @@ struct SettingsPanel: View {
                 Text(message).font(.caption).foregroundStyle(.secondary)
             }
             Toggle("Notifications", isOn: binding(\.notificationsEnabled))
+            if let warning = model.notificationWarning {
+                NotificationWarning(text: warning, fixLabel: model.notificationFixLabel) { model.fixNotifications() }
+            }
             Stepper("Stale after \(model.settings.staleAfterMinutes) min of no events",
                     value: binding(\.staleAfterMinutes), in: 1...240)
             Stepper("Presumed dead after \(model.settings.deadAfterHours) h of no events",
@@ -286,6 +294,26 @@ struct SettingsPanel: View {
     private func binding<T>(_ keyPath: WritableKeyPath<MonitorSettings, T>) -> Binding<T> {
         Binding(get: { model.settings[keyPath: keyPath] },
                 set: { value in model.updateSettings { $0[keyPath: keyPath] = value } })
+    }
+}
+
+/// macOS is dropping the app's notifications (D-020): says so, with the way to fix it.
+struct NotificationWarning: View {
+    let text: String
+    let fixLabel: String?
+    let fix: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "bell.slash.fill")
+            Text(text).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if let fixLabel {
+                Button(fixLabel, action: fix).buttonStyle(.link)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.orange)
     }
 }
 

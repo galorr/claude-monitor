@@ -48,6 +48,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var mongoTesting = false
     @Published private(set) var hookStatus = HookInstaller.Status.missing
     @Published private(set) var hookMessage: String?
+    /// What macOS allows; a denied permission drops every banner without an error (D-020).
+    @Published private(set) var notificationPermission = NotificationPermission.unknown
     /// Shown above the list when a click could not jump exactly (cleared after a few seconds).
     @Published private(set) var jumpMessage: String?
     @Published private(set) var collapsedEpics: Set<String>
@@ -63,6 +65,7 @@ final class AppModel: ObservableObject {
     private let log: AppLog
     private var notifier: Notifier?
     private var launchObserver: NSObjectProtocol?
+    private var windowObserver: NSObjectProtocol?
     private var mongoURI: String?
     /// Keeps configure calls in order.
     private var configureTask: Task<Void, Never>?
@@ -94,11 +97,20 @@ final class AppModel: ObservableObject {
         }
         box.value = self
 
-        let notifier = Notifier(log: log) { [weak self] id in self?.reveal(sessionId: id) }
+        let notifier = Notifier(log: log) { [weak self] id in
+            self?.reveal(sessionId: id)
+        } onPermission: { [weak self] permission in
+            self?.notificationPermission = permission
+        }
         self.notifier = notifier
         launchObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: .main
         ) { _ in notifier.start() }
+        // The permission changes in System Settings, behind the app's back: look again
+        // whenever the panel or a window opens.
+        windowObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { _ in notifier.refreshPermission() }
 
         hotkeys = HotkeyManager { [weak self] in self?.toggleSessionWindow() }
         applyHotkey()
@@ -242,6 +254,23 @@ final class AppModel: ObservableObject {
         processMonitor.updateSettings(next)
         if retentionChanged { applyMongoConfig() }
         if !recordingHotkey { applyHotkey() }
+    }
+
+    // MARK: - Notification permission
+
+    var notificationWarning: String? {
+        notificationPermission.warning(enabled: settings.notificationsEnabled)
+    }
+
+    var notificationFixLabel: String? { notificationPermission.fixLabel }
+
+    /// The warning's button: the system prompt if it was never answered, else System Settings.
+    func fixNotifications() {
+        if notificationPermission == .notDetermined {
+            notifier?.requestAuthorization()
+        } else {
+            NSWorkspace.shared.open(NotificationPermission.settingsURL(bundleId: Bundle.main.bundleIdentifier))
+        }
     }
 
     // MARK: - Hooks
