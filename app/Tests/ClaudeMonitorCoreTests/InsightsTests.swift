@@ -154,13 +154,14 @@ import Testing
     }
 
     @Test func recapGroupsByDayAndFillsAccountsAndRepos() {
-        let fallback = ClaudeAccount(uuid: "u-main", email: "me@main.test", inferred: true)
-        let resolver = RowResolver(fallbackAccount: fallback) { _ in .none }
+        let main = ClaudeAccount(uuid: "u-main", email: "me@main.test")
+        let resolver = RowResolver { _ in .none }
         let rows = [
             Self.row("a", at: 3600, cwd: "/u/git/ace/.claude/worktrees/x", unchecked: true),
-            Self.row("b", at: 90000, cwd: "/u/git/ace"),
+            Self.row("b", at: 90000, cwd: "/u/git/ace", account: main),
             Self.row("idle", at: 100, cwd: "/u/git/ace"),
         ]
+        resolver.learnTimeline(rows)
         let transitions = [Self.tr("a", .working, 0), Self.tr("a", .doneUnreviewed, 600),
                            Self.tr("b", .working, 89000), Self.tr("b", .doneUnreviewed, 89500)]
         let r = WeeklyRecap.build(rows: rows, transitions: transitions, prs: ["b": ["https://github.com/o/r/pull/1"]],
@@ -170,7 +171,8 @@ import Testing
         #expect(r.days.count == 2 && r.days[0].sessions.map(\.id) == ["b"])
         #expect(r.byRepo == [Bucket(key: "ace", count: 2)])
         #expect(r.activeTime.rounded() == 1100 && r.uncheckedCount == 1 && r.pullRequests.count == 1)
-        #expect(r.days.flatMap(\.sessions).allSatisfy { $0.account == fallback })
+        // "a" has no account of its own: the only account in use around it ("b", a day later).
+        #expect(r.days.flatMap(\.sessions).allSatisfy { $0.account?.uuid == "u-main" })
         let md = RecapText.markdown(r) { $0.email ?? "" }
         #expect(md.contains("**Title a** (ace · main)") && md.contains("unchecked") && md.contains("/pull/1"))
     }
@@ -211,5 +213,60 @@ import Testing
         #expect(changedOld && !changedNew)
         #expect(s.sessions["old"]?.account == fallback && s.sessions["old"]?.sourceRepo == "ace")
         #expect(s.sessions["new"]?.account?.uuid == "u-hook")
+    }
+
+    // MARK: D-023 accounts from disk and the timeline
+
+    @Test func timelineOnlyWhenOneAccountWasInUse() {
+        let orr = ClaudeAccount(uuid: "u-orr", email: "orr@x.test")
+        let cla = ClaudeAccount(uuid: "u-cla", email: "cla@x.test")
+        let day: Double = 86400
+        let known = [Self.row("k1", at: 10 * day, account: orr), Self.row("k2", at: 20 * day, account: orr),
+                     Self.row("k3", at: 30 * day, account: cla), Self.row("k4", at: 30.5 * day, account: orr)]
+        let resolver = RowResolver { _ in .none }
+        resolver.learnTimeline(known)
+        #expect(resolver.account(Self.row("early", at: 0))?.uuid == "u-orr")      // before anything known
+        #expect(resolver.account(Self.row("mid", at: 15 * day))?.uuid == "u-orr") // between two orr
+        #expect(resolver.account(Self.row("mixed", at: 29 * day)) == nil)        // both in use then
+        #expect(resolver.account(Self.row("early", at: 0))?.inferred == true)
+        #expect(resolver.account(known[2]) == cla)                                // reported wins
+        #expect(resolver.account(Self.row("late", at: 25 * day)) == nil)         // orr before, cla after
+    }
+
+    static func write(_ text: String, _ url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    @Test func directoryReadsDesktopFoldersAndTranscripts() throws {
+        let home = try tempDir()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let desktop = home.appending(path: "Library/Application Support/Claude/claude-code-sessions")
+        try Self.write(#"{"sessionId":"local_1","cliSessionId":"desk-1","cwd":"/x"}"#,
+                       desktop.appending(path: "u-orr/org/local_1.json"))
+        try Self.write(#"{"oauthAccount":{"accountUuid":"u-orr","emailAddress":"orr@x.test"}}"#,
+                       home.appending(path: ".claude.json.bak"))
+        try Self.write(#"{"oauthAccount":{"accountUuid":"u-cla","emailAddress":"cla@x.test"}}"#,
+                       home.appending(path: ".claude.json"))
+        let transcript = home.appending(path: ".claude/projects/-w/term-1.jsonl")
+        try Self.write(##"{"type":"user","message":{"content":"# userEmail\nThe user's email address is orr@x.test. Use it"}}"## + "\n",
+                       transcript)
+        let other = home.appending(path: ".claude/projects/-w/term-2.jsonl")
+        try Self.write(#"{"content":"The user's email address is new@x.test."}"# + "\n", other)
+        let dir = AccountDirectory(home: home.path)
+        #expect(dir.account(sessionId: "desk-1", transcriptPath: nil, cwd: nil)
+                == ClaudeAccount(uuid: "u-orr", email: "orr@x.test", inferred: true))
+        #expect(dir.account(sessionId: "term-1", transcriptPath: transcript.path, cwd: nil)?.uuid == "u-orr")
+        #expect(dir.account(sessionId: "term-2", transcriptPath: other.path, cwd: nil)?.uuid == "email:new@x.test")
+        #expect(dir.account(sessionId: "none", transcriptPath: home.appending(path: "missing").path, cwd: nil) == nil)
+    }
+
+    @Test func emailSplitAcrossChunksIsFound() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appending(path: "t.jsonl")
+        let pad = String(repeating: "x", count: (1 << 20) - 10)
+        try Self.write(pad + "The user's email address is split@x.test. more", url)
+        #expect(AccountDirectory.scanEmail(path: url.path) == "split@x.test")
     }
 }

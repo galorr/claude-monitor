@@ -492,10 +492,8 @@ Interactive sessions are unaffected. Headless runs are not a target of this app.
   belongs to `<main>` (sibling worktrees like `ace-wt-…`). A deleted sibling worktree keeps its
   own folder name. Stored as `Session.sourceRepo` / Mongo `source_repo`; resolved per cwd
   (cached) for rows without it. The row still shows the folder (D-019).
-- **Accounts for old sessions:** before hook v2 there was no account (≈1,400 Mongo
-  sessions, shown as "(unknown)"). They get the login of their config dir (from the
-  transcript path; `~/.claude` → `~/.claude.json`), marked `inferred`. Right unless the
-  login changed since; there has only ever been one config dir and one account here.
+- **Accounts for old sessions:** replaced by D-023 (the first version gave them the
+  config dir's *current* login, which merged two accounts into one).
 - **Unchecked:** per turn (reset on each prompt) the session keeps the time of the last
   file edit (Edit / Write / MultiEdit / NotebookEdit) and of the last check: a Bash command
   whose command words name a test runner, build, linter or type checker (`test.sh`,
@@ -524,3 +522,30 @@ Interactive sessions are unaffected. Headless runs are not a target of this app.
   capped to the screen's visible height minus the list (≤ 520), header and footer (at least
   220 pt), the same measure-then-cap trick as the list (a bare ScrollView collapses to zero in
   the MenuBarExtra window).
+
+## D-023 — Old sessions' account from what Claude Code left on disk
+- **Problem:** D-022 gave every session without a hook-reported account the config dir's
+  current login (`gal.claude`). The user has two accounts on one config dir and switched
+  around 5 Dec, so ~830 `gal.orr` sessions were shown as `gal.claude`.
+- **Sources, most exact first (`AccountDirectory`):**
+  1. what the hook reported (v2+), never overridden;
+  2. the desktop app files each session under
+     `~/Library/Application Support/Claude/claude-code-sessions/<account uuid>/<org>/local_*.json`,
+     whose head names the CLI session (`"cliSessionId"`): exact for desktop sessions;
+  3. the transcript: Claude Code puts the login in the context ("The user's email address
+     is <email>"); the first occurrence in the first 8 MB is read once per session (misses
+     retried after a minute, as a new session writes it later). 1,162 of 1,236 transcripts
+     have it;
+  4. the timeline (stats and recap only): the one account all known sessions within ±3
+     days used, or, with none that close, the nearest known sessions on both sides if they
+     agree. When both accounts were in use, the session stays "(unknown)". Needed because
+     Claude Code had already deleted ~214 old transcripts.
+  The current login is no longer used as a fallback anywhere.
+- **uuid ↔ email:** paired from `~/.claude.json` and its backups (`~/.claude.json*`, oldest
+  first, so the current login wins) and from accounts the hook reported. An email with no
+  known uuid becomes `email:<email>`.
+- **Result on the real data (1,431 sessions):** 584 `gal.orr` + 560 `gal.claude` exact
+  from disk, 244 more `gal.orr` by timeline, 43 unknown. The first pass reads ~1,400
+  transcript heads in ~0.7 s; later passes are cached (ms).
+- **Live store:** the engine shares the directory with the sync; a session whose account was
+  only a guess gets the directory's answer, or none (the D-022 guesses are dropped).

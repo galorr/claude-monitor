@@ -72,7 +72,9 @@ public struct SessionStore: Codable, Equatable, Sendable {
         guard var s = sessions[id] else { return false }
         let before = s
         if let sourceRepo { s.sourceRepo = sourceRepo }
-        if s.account == nil, let fallbackAccount { s.account = fallbackAccount }
+        // Never over an account the hook reported. A guess is replaced by what is found now,
+        // or dropped when nothing is (an earlier guess was the current login, D-023).
+        if s.account == nil || s.account?.inferred == true { s.account = fallbackAccount }
         guard s != before else { return false }
         sessions[id] = s
         return true

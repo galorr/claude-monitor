@@ -280,17 +280,23 @@ public struct SessionRow: Equatable, Sendable {
     }
 }
 
-/// Fills what older rows lack: the main repo (from the cwd), the account (the default
-/// config dir's login). Resolutions are cached per cwd.
+/// Fills what older rows lack: the main repo (from the cwd) and the account (D-023).
+/// Account, most exact first: what the hook reported; what the desktop app's files or the
+/// transcript say (`AccountDirectory`); else the timeline: the one account every known
+/// session around that time used (±3 days, or the nearest known sessions on both sides).
+/// When two accounts were in use then, it stays unknown rather than guess.
 public final class RowResolver: @unchecked Sendable {
     private let lock = NSLock()
     private var repoCache: [String: String?] = [:]
     private let readGitFile: @Sendable (String) -> SourceRepo.GitEntry
-    public let fallbackAccount: ClaudeAccount?
+    private let directory: AccountDirectory?
+    /// Sessions with a known account, by last event (built by `learnTimeline`).
+    private var known: [(at: Date, account: ClaudeAccount)] = []
+    static let window: TimeInterval = 3 * 86400
 
-    public init(fallbackAccount: ClaudeAccount?,
+    public init(directory: AccountDirectory? = nil,
                 readGitFile: @escaping @Sendable (String) -> SourceRepo.GitEntry = SourceRepo.gitEntry) {
-        self.fallbackAccount = fallbackAccount
+        self.directory = directory
         self.readGitFile = readGitFile
     }
 
@@ -304,7 +310,38 @@ public final class RowResolver: @unchecked Sendable {
         return name ?? row.repo ?? StatsMath.noRepo
     }
 
-    public func account(_ row: SessionRow) -> ClaudeAccount? { row.account ?? fallbackAccount }
+    /// Reported or found on disk; nil when only the timeline could tell.
+    public func exactAccount(_ row: SessionRow) -> ClaudeAccount? {
+        if let a = row.account, a.inferred != true { return a }
+        return directory?.account(sessionId: row.id, transcriptPath: nil, cwd: row.cwd)
+    }
+
+    /// Feeds the timeline: call with as many rows as possible (all stored sessions).
+    public func learnTimeline(_ rows: [SessionRow]) {
+        let pairs = rows.compactMap { r in exactAccount(r).map { (at: r.lastEventAt, account: $0) } }
+            .sorted { $0.at < $1.at }
+        lock.lock(); defer { lock.unlock() }
+        known = pairs
+    }
+
+    public func account(_ row: SessionRow) -> ClaudeAccount? {
+        if let a = exactAccount(row) { return a }
+        lock.lock(); defer { lock.unlock() }
+        return timelineAccount(at: row.lastEventAt)
+    }
+
+    private func timelineAccount(at t: Date) -> ClaudeAccount? {
+        guard !known.isEmpty else { return nil }
+        var candidates: [ClaudeAccount] = known.filter { abs($0.at.timeIntervalSince(t)) <= Self.window }.map(\.account)
+        if candidates.isEmpty {
+            if let before = known.last(where: { $0.at <= t }) { candidates.append(before.account) }
+            if let after = known.first(where: { $0.at > t }) { candidates.append(after.account) }
+        }
+        let uuids = Set(candidates.map(\.uuid))
+        guard uuids.count == 1, var a = candidates.first else { return nil }
+        a.inferred = true
+        return a
+    }
 
     public func resolve(_ rows: [SessionRow]) -> [SessionRow] {
         rows.map { r in
@@ -424,5 +461,142 @@ public enum RecapText {
             }
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+// MARK: - Which account ran a session (D-023)
+
+/// Finds the account of a session the hook did not report, from what Claude Code leaves on
+/// disk, most exact first:
+/// 1. the desktop app files every session under `claude-code-sessions/<account uuid>/…`,
+///    each `local_*.json` naming the CLI session (`cliSessionId`);
+/// 2. the transcript carries the login in its context: "The user's email address is <email>";
+/// 3. else nil (the caller falls back to the config dir's current login).
+/// Emails and uuids are paired from `~/.claude.json*` (current and backups) and from the
+/// accounts the hook reported. An email with no known uuid gets `email:<email>` as its id.
+public final class AccountDirectory: @unchecked Sendable {
+    private let lock = NSLock()
+    private let home: String
+    private let desktopSessionsDir: String
+    private let now: @Sendable () -> Date
+    private var uuidByEmail: [String: String] = [:]
+    private var emailByUuid: [String: String] = [:]
+    private var desktopUuidBySession: [String: String] = [:]
+    private var loadedAt: Date?
+    private var emailBySession: [String: String] = [:]
+    /// Transcripts without the line yet: retried after a minute (a new session writes it later).
+    private var missedAt: [String: Date] = [:]
+
+    static let marker = Data("The user's email address is ".utf8)
+    static let maxScan = 8 << 20
+
+    public init(home: String = NSHomeDirectory(),
+                desktopSessionsDir: String? = nil,
+                now: @escaping @Sendable () -> Date = { Date() }) {
+        self.home = home
+        self.desktopSessionsDir = desktopSessionsDir
+            ?? home + "/Library/Application Support/Claude/claude-code-sessions"
+        self.now = now
+    }
+
+    /// An account the hook reported: exact, and pairs its email with its uuid.
+    public func learn(_ account: ClaudeAccount) {
+        guard account.inferred != true else { return }
+        lock.lock(); defer { lock.unlock() }
+        pair(uuid: account.uuid, email: account.email)
+    }
+
+    /// nil when nothing on disk says.
+    public func account(sessionId: String, transcriptPath: String?, cwd: String?) -> ClaudeAccount? {
+        lock.lock(); defer { lock.unlock() }
+        reloadIfStale()
+        if let uuid = desktopUuidBySession[sessionId] {
+            return ClaudeAccount(uuid: uuid, email: emailByUuid[uuid], inferred: true)
+        }
+        guard let email = transcriptEmail(sessionId: sessionId, path: transcriptPath
+                ?? cwd.map { TranscriptTitle.defaultPath(sessionId: sessionId, cwd: $0, home: home) }) else { return nil }
+        let uuid = uuidByEmail[email] ?? "email:" + email
+        return ClaudeAccount(uuid: uuid, email: email, inferred: true)
+    }
+
+    // MARK: Locked
+
+    private func pair(uuid: String, email: String?) {
+        guard let email, !email.isEmpty, !uuid.hasPrefix("email:") else { return }
+        uuidByEmail[email] = uuid
+        emailByUuid[uuid] = email
+    }
+
+    private func reloadIfStale() {
+        let at = now()
+        if let loadedAt, at.timeIntervalSince(loadedAt) < 300 { return }
+        loadedAt = at
+        let fm = FileManager.default
+        // Logins, oldest file first so the current one wins.
+        let stateFiles = ((try? fm.contentsOfDirectory(atPath: home)) ?? [])
+            .filter { $0.hasPrefix(".claude.json") }
+            .map { home + "/" + $0 }
+            .sorted { (Self.mtime($0) ?? .distantPast) < (Self.mtime($1) ?? .distantPast) }
+        for file in stateFiles {
+            if let a = ClaudeConfig.account(stateFile: file) { pair(uuid: a.uuid, email: a.email) }
+        }
+        // Desktop sessions, by account folder.
+        guard let accounts = try? fm.contentsOfDirectory(atPath: desktopSessionsDir) else { return }
+        for uuid in accounts where !uuid.hasPrefix(".") {
+            let root = desktopSessionsDir + "/" + uuid
+            guard let walker = fm.enumerator(atPath: root) else { continue }
+            for case let rel as String in walker where rel.hasSuffix(".json") && (rel as NSString).lastPathComponent.hasPrefix("local_") {
+                if let sid = Self.cliSessionId(root + "/" + rel) { desktopUuidBySession[sid] = uuid }
+            }
+        }
+    }
+
+    private func transcriptEmail(sessionId: String, path: String?) -> String? {
+        if let email = emailBySession[sessionId] { return email }
+        if let missed = missedAt[sessionId], now().timeIntervalSince(missed) < 60 { return nil }
+        guard let path, let email = Self.scanEmail(path: path) else {
+            missedAt[sessionId] = now()
+            return nil
+        }
+        emailBySession[sessionId] = email
+        missedAt[sessionId] = nil
+        return email
+    }
+
+    /// First "The user's email address is …" in the file's first 8 MB.
+    static func scanEmail(path: String) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        var buffer = Data()
+        var read = 0
+        while read < maxScan, let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            read += chunk.count
+            buffer.append(chunk)
+            if let r = buffer.range(of: marker) {
+                let tail = buffer[r.upperBound...].prefix(200)
+                let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._%+-@".utf8)
+                var email = String(decoding: tail.prefix { allowed.contains($0) }, as: UTF8.self)
+                while email.hasSuffix(".") { email.removeLast() }
+                if tail.count == 200 || tail.count > email.utf8.count, email.contains("@") { return email }
+            }
+            // Keep a marker split across chunks findable.
+            if buffer.count > marker.count + 256 { buffer = Data(buffer.suffix(marker.count + 256)) }
+        }
+        return nil
+    }
+
+    /// `{"sessionId":"local_…","cliSessionId":"<id>",…` near the start of the file.
+    static func cliSessionId(_ path: String) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 1024) else { return nil }
+        let text = String(decoding: head, as: UTF8.self)
+        guard let r = text.range(of: "\"cliSessionId\":\"") else { return nil }
+        let id = text[r.upperBound...].prefix { $0 != "\"" }
+        return id.isEmpty || id.count == text[r.upperBound...].count ? nil : String(id)
+    }
+
+    static func mtime(_ path: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
 }

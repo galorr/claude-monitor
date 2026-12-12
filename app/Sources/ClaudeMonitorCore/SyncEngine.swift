@@ -93,10 +93,9 @@ public actor SyncEngine {
         /// A store call that takes longer counts as a failure (reconnect), so a hung
         /// connection cannot stall the sync while it still says "connected".
         public var operationTimeout: Duration = .seconds(30)
-        /// Account for stored sessions that have none (D-022): the default config dir's login.
-        public var fallbackAccount: @Sendable () -> ClaudeAccount? = {
-            ClaudeConfig.account(stateFile: ClaudeConfig.stateFile(configDir: NSHomeDirectory() + "/.claude"))
-        }
+
+        /// Finds old sessions' accounts on disk (D-023); nil = only the fallback login.
+        public var accountDirectory: AccountDirectory?
 
         public init() {}
     }
@@ -174,7 +173,7 @@ public actor SyncEngine {
         guard let store else { throw SyncError.notConnected }
         let since = now.addingTimeInterval(-range.duration)
         var stats = try await store.stats(since: since)
-        let resolver = makeResolver()
+        let resolver = try await makeResolver(store)
         let rows = resolver.resolve(try await store.sessionRows(since: since))
         stats.byRepo = StatsMath.buckets(Dictionary(grouping: rows) { $0.sourceRepo ?? StatsMath.noRepo }.mapValues(\.count))
         stats.byAccount = StatsMath.buckets(Dictionary(grouping: rows) {
@@ -194,12 +193,14 @@ public actor SyncEngine {
         let transitions = try await store.transitions(from: from.addingTimeInterval(-86400), to: to)
         let prs = try await store.pullRequests(from: from, to: to)
         return WeeklyRecap.build(rows: rows, transitions: transitions, prs: prs, from: from, to: to,
-                                 now: now, resolver: makeResolver(), calendar: calendar)
+                                 now: now, resolver: try await makeResolver(store), calendar: calendar)
     }
 
-    /// Fallback account = whoever is logged in to the default config dir now.
-    private func makeResolver() -> RowResolver {
-        RowResolver(fallbackAccount: options.fallbackAccount())
+    /// The account timeline is learnt from every stored session (D-023).
+    private func makeResolver(_ store: any PersistenceStore) async throws -> RowResolver {
+        let resolver = RowResolver(directory: options.accountDirectory)
+        resolver.learnTimeline(try await store.sessionRows(since: .distantPast))
+        return resolver
     }
 
     public var currentStatus: Status { status }
