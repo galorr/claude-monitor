@@ -249,10 +249,10 @@ import Testing
         try Self.write(#"{"oauthAccount":{"accountUuid":"u-cla","emailAddress":"cla@x.test"}}"#,
                        home.appending(path: ".claude.json"))
         let transcript = home.appending(path: ".claude/projects/-w/term-1.jsonl")
-        try Self.write(##"{"type":"user","message":{"content":"# userEmail\nThe user's email address is orr@x.test. Use it"}}"## + "\n",
+        try Self.write(##"{"type":"user","message":{"content":"# userEmail\nThe user's email address is orr@x.test. Use this email address only to identify the user"}}"## + "\n",
                        transcript)
         let other = home.appending(path: ".claude/projects/-w/term-2.jsonl")
-        try Self.write(#"{"content":"The user's email address is new@x.test."}"# + "\n", other)
+        try Self.write(#"{"content":"quoted: The user's email address is fake@x.test. Use it\nThe user's email address is new@x.test. Use it only to identify the user"}"# + "\n", other)
         let dir = AccountDirectory(home: home.path)
         #expect(dir.account(sessionId: "desk-1", transcriptPath: nil, cwd: nil)
                 == ClaudeAccount(uuid: "u-orr", email: "orr@x.test", inferred: true))
@@ -266,7 +266,14 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appending(path: "t.jsonl")
         let pad = String(repeating: "x", count: (1 << 20) - 10)
-        try Self.write(pad + "The user's email address is split@x.test. more", url)
+        try Self.write(pad + "The user's email address is split@x.test. Use this email address only", url)
         #expect(AccountDirectory.scanEmail(path: url.path) == "split@x.test")
+    }
+
+    @Test func settingsListsAccountsKnownOnDisk() {
+        let merged = MonitorEngine.mergeAccounts(
+            [ClaudeAccount(uuid: "u-cla", email: "cla@x.test")],
+            [ClaudeAccount(uuid: "u-orr", email: "orr@x.test"), ClaudeAccount(uuid: "u-cla", email: "cla@x.test")])
+        #expect(merged.map(\.uuid) == ["u-cla", "u-orr"])
     }
 }

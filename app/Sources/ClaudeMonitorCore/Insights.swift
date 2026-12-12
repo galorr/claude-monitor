@@ -507,6 +507,14 @@ public final class AccountDirectory: @unchecked Sendable {
     }
 
     /// nil when nothing on disk says.
+    /// Every account with a known email: current login, backups, hook reports (D-023).
+    public func knownAccounts() -> [ClaudeAccount] {
+        lock.lock(); defer { lock.unlock() }
+        reloadIfStale()
+        return emailByUuid.map { ClaudeAccount(uuid: $0.key, email: $0.value) }
+            .sorted { ($0.email ?? "", $0.uuid) < ($1.email ?? "", $1.uuid) }
+    }
+
     public func account(sessionId: String, transcriptPath: String?, cwd: String?) -> ClaudeAccount? {
         lock.lock(); defer { lock.unlock() }
         reloadIfStale()
@@ -563,7 +571,11 @@ public final class AccountDirectory: @unchecked Sendable {
         return email
     }
 
-    /// First "The user's email address is …" in the file's first 8 MB.
+    /// What Claude Code writes right after the email; quoted or pasted text rarely has it.
+    static let followers = [". Use this email address", ". Use it only to identify"].map { Data($0.utf8) }
+
+    /// First "The user's email address is <email>. Use …" (Claude Code's own context line)
+    /// in the file's first 8 MB.
     static func scanEmail(path: String) -> String? {
         guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? handle.close() }
@@ -572,12 +584,15 @@ public final class AccountDirectory: @unchecked Sendable {
         while read < maxScan, let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
             read += chunk.count
             buffer.append(chunk)
-            if let r = buffer.range(of: marker) {
-                let tail = buffer[r.upperBound...].prefix(200)
+            var from = buffer.startIndex
+            while let r = buffer.range(of: marker, in: from..<buffer.endIndex) {
+                from = r.upperBound
+                let tail = Data(buffer[r.upperBound...].prefix(200))
                 let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._%+-@".utf8)
                 var email = String(decoding: tail.prefix { allowed.contains($0) }, as: UTF8.self)
                 while email.hasSuffix(".") { email.removeLast() }
-                if tail.count == 200 || tail.count > email.utf8.count, email.contains("@") { return email }
+                let rest = tail.dropFirst(email.utf8.count)
+                if email.contains("@"), followers.contains(where: { rest.starts(with: $0) }) { return email }
             }
             // Keep a marker split across chunks findable.
             if buffer.count > marker.count + 256 { buffer = Data(buffer.suffix(marker.count + 256)) }

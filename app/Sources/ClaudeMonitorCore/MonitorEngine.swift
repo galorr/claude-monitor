@@ -318,8 +318,21 @@ public final class MonitorEngine: @unchecked Sendable {
                          artifacts: snapshot.store.visibleArtifacts,
                          notify: notify,
                          changed: changed.compactMap { snapshot.store.sessions[$0] },
-                         accounts: snapshot.store.accounts,
+                         accounts: Self.mergeAccounts(snapshot.store.accounts, accountDirectory?.knownAccounts() ?? []),
                          endedCount: snapshot.store.endedCount))
+    }
+
+    /// Accounts of the stored sessions plus every account known on disk, one per uuid
+    /// (the sessions' copy wins), so Settings can label an account with no session listed.
+    static func mergeAccounts(_ sessions: [ClaudeAccount], _ known: [ClaudeAccount]) -> [ClaudeAccount] {
+        var byId: [String: ClaudeAccount] = [:]
+        for a in known { byId[a.uuid] = a }
+        for var a in sessions {
+            a.inferred = nil
+            if a.email == nil { a.email = byId[a.uuid]?.email }
+            byId[a.uuid] = a
+        }
+        return byId.values.sorted { ($0.email ?? "~", $0.uuid) < ($1.email ?? "~", $1.uuid) }
     }
 
     private func startWatching() {
