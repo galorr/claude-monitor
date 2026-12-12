@@ -549,3 +549,9 @@ Interactive sessions are unaffected. Headless runs are not a target of this app.
   transcript heads in ~0.7 s; later passes are cached (ms).
 - **Live store:** the engine shares the directory with the sync; a session whose account was
   only a guess gets the directory's answer, or none (the D-022 guesses are dropped).
+- **Follow-up:** Settings → Accounts listed only the accounts of sessions currently in the
+  panel, so an account with no session there (gal.orr) could not be labelled. It now lists
+  every account known on disk (logins in `~/.claude.json*`, hook reports) too. The
+  transcript scan now requires Claude Code's own wording after the email (". Use this email
+  address…" / ". Use it only to identify…"), so an email quoted in a conversation (test
+  strings, pasted text) is never taken for the login.
