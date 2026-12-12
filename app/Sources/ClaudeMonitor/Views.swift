@@ -20,6 +20,11 @@ private struct ContentHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+private struct SettingsHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 struct SessionListView: View {
     @ObservedObject var model: AppModel
 
@@ -122,7 +127,18 @@ struct SessionListView: View {
             }
             Divider()
             if model.showSettings {
-                SettingsPanel(model: model)
+                // Scrolls when it does not fit on the screen under the list (same
+                // measure-then-cap trick as the list: a bare ScrollView collapses here).
+                ScrollView {
+                    SettingsPanel(model: model)
+                        .background(GeometryReader { geo in
+                            Color.clear.preference(key: SettingsHeightKey.self, value: geo.size.height)
+                        })
+                }
+                .frame(height: min(max(model.settingsHeight, 60), settingsMaxHeight))
+                .onPreferenceChange(SettingsHeightKey.self) { height in
+                    MainActor.assumeIsolated { model.settingsHeight = height }
+                }
                 Divider()
             }
             HStack {
@@ -131,6 +147,9 @@ struct SessionListView: View {
                 if model.isMongoConfigured {
                     Button("Stats…") { model.showStats() }
                         .buttonStyle(.link)
+                    Button("This week…") { model.showRecap() }
+                        .buttonStyle(.link)
+                        .help("What shipped: sessions, working time and PRs by day")
                 }
                 Spacer()
                 if !model.hookStatus.isHealthy {
@@ -196,6 +215,14 @@ struct SessionListView: View {
                    onMarkReviewed: { model.markReviewed(session) })
             .id(session.id)
         Divider()
+    }
+
+    /// Screen height left for Settings once the list, header and footer are placed.
+    private var settingsMaxHeight: CGFloat {
+        let screen = NSScreen.main?.visibleFrame.height ?? 800
+        let list = model.sessions.isEmpty && model.tasks.isEmpty && model.artifacts.isEmpty
+            && model.processTabs.isEmpty ? 120 : min(max(model.listHeight, 60), 520)
+        return max(220, screen - list - 160)
     }
 
     private var mongoStatusColor: Color {
@@ -335,6 +362,97 @@ struct AccountLabelField: View {
     }
 }
 
+/// On a Done row: files were edited and nothing checked them afterwards (D-022).
+struct UncheckedLabel: View {
+    var body: some View {
+        Label("Unchecked", systemImage: "exclamationmark.shield")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.orange)
+            .help("Files were edited in this turn and no test, build, lint or check ran after the last edit")
+    }
+}
+
+/// The week's sessions by day, with working time and the PRs they opened (D-022).
+struct RecapView: View {
+    @ObservedObject var model: RecapModel
+    let accountLabel: (ClaudeAccount) -> String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Picker("Week", selection: $model.weeksBack) {
+                    Text("This week").tag(0)
+                    Text("Last week").tag(1)
+                    Text("2 weeks ago").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 280)
+                Spacer()
+                if model.loading { ProgressView().controlSize(.small) }
+                Button("Copy as Markdown") { model.copyMarkdown(accountLabel: accountLabel) }
+                    .disabled(model.recap == nil)
+                Button("Refresh") { model.load() }
+            }
+            if let error = model.error {
+                Text(error).foregroundStyle(.secondary)
+            } else if let recap = model.recap {
+                HStack(spacing: 24) {
+                    metric("Sessions", "\(recap.sessionCount)")
+                    metric("Working", StatsMath.format(recap.activeTime))
+                    metric("PRs opened", "\(recap.pullRequests.count)")
+                    metric("Unchecked", "\(recap.uncheckedCount)")
+                }
+                if !recap.byRepo.isEmpty {
+                    Text(recap.byRepo.prefix(6).map { "\($0.key) \($0.count)" }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if recap.days.isEmpty { Text("Nothing this week yet.").foregroundStyle(.secondary) }
+                        ForEach(recap.days) { day in
+                            Text(day.day, format: .dateTime.weekday(.wide).day().month())
+                                .font(.subheadline.weight(.semibold))
+                            ForEach(day.sessions) { s in row(s) }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(minWidth: 560, minHeight: 520)
+    }
+
+    private func row(_ s: RecapSession) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(s.title).fontWeight(.medium).lineLimit(1)
+                if s.unchecked { UncheckedLabel() }
+                Spacer()
+                Text(StatsMath.format(s.activeTime)).monospacedDigit().foregroundStyle(.secondary)
+            }
+            HStack(spacing: 6) {
+                Text([s.repo, s.branch].compactMap { $0 }.joined(separator: " · "))
+                if let a = s.account { Text("· \(accountLabel(a))") }
+            }
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            ForEach(s.pullRequests, id: \.self) { pr in
+                Button(pr) { model.open(pr) }.buttonStyle(.link).font(.caption)
+            }
+        }
+        .padding(.leading, 8)
+    }
+
+    private func metric(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.title3.monospacedDigit())
+        }
+    }
+}
+
 /// Small coloured capsule naming the session's account (D-021).
 struct AccountBadge: View {
     static let palette: [Color] = [.blue, .green, .orange, .pink, .teal, .indigo]
@@ -420,6 +538,9 @@ struct SessionRow: View {
                     Text(session.state.displayName)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(stateColor)
+                    if session.isUnchecked {
+                        UncheckedLabel()
+                    }
                     if let cpu = cpuPercent {
                         let busy = cpu >= ProcessPolicy.badgeMinPercent
                         Label("CPU \(ProcessPolicy.format(percent: cpu))", systemImage: busy ? "flame.fill" : "cpu")
@@ -562,6 +683,7 @@ struct StatsView: View {
                         buckets("By source", stats.bySource)
                         buckets("By repo", stats.byRepo)
                         buckets("By account", stats.byAccount)
+                        interruptions(stats.interruptions)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -576,6 +698,36 @@ struct StatsView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Text(value.map(StatsMath.format) ?? "–").font(.title3.monospacedDigit())
+        }
+    }
+
+    /// What made Claude stop and wait for you, most total waiting first (D-022).
+    private func interruptions(_ list: [InterruptionBucket]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("What keeps interrupting you").font(.subheadline.weight(.semibold))
+            Text("Permission prompts and questions, with the time Claude sat waiting. "
+                 + "Copy a rule into permissions.allow to stop a prompt.")
+                .font(.caption).foregroundStyle(.secondary)
+            if list.isEmpty { Text("–").foregroundStyle(.secondary) }
+            ForEach(list.prefix(15)) { b in
+                HStack {
+                    Text(b.key).lineLimit(1).truncationMode(.middle).help(b.key)
+                    Spacer()
+                    Text("\(b.count)×").monospacedDigit().foregroundStyle(.secondary)
+                    Text(StatsMath.format(b.totalWait)).monospacedDigit().foregroundStyle(.secondary)
+                        .frame(width: 64, alignment: .trailing)
+                        .help(b.medianWait.map { "median wait \(StatsMath.format($0))" } ?? "")
+                    if let rule = b.rule {
+                        Button(model.copiedRule == rule ? "Copied" : "Copy rule") { model.copy(rule) }
+                            .buttonStyle(.link)
+                            .frame(width: 64, alignment: .trailing)
+                            .help(rule)
+                    } else {
+                        Color.clear.frame(width: 64, height: 1)
+                    }
+                }
+                .font(.callout)
+            }
         }
     }
 

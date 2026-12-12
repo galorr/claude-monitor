@@ -43,6 +43,8 @@ final class AppModel: ObservableObject {
     @Published var highlightedSessionId: String?
     /// View layout only: measured height of the session rows (no @State without Xcode, D-009).
     @Published var listHeight: CGFloat = 0
+    /// Measured height of the Settings panel, for its scroll view.
+    @Published var settingsHeight: CGFloat = 0
     @Published var showSettings = false
     @Published private(set) var mongoStatus = SyncEngine.Status.notConfigured
     /// The URI field in Settings; saved to the Keychain only on "Save".
@@ -87,7 +89,8 @@ final class AppModel: ObservableObject {
     init() {
         paths = AppPaths.standard()
         log = AppLog(url: paths.logFile)
-        engine = MonitorEngine(paths: paths, log: log)
+        let accounts = AccountDirectory()
+        engine = MonitorEngine(paths: paths, log: log, accountDirectory: accounts)
         settings = Self.loadSettings()
         mongoURI = Keychain.read(account: Self.mongoAccount)
         mongoURIDraft = mongoURI ?? ""
@@ -95,7 +98,9 @@ final class AppModel: ObservableObject {
         collapsedSections = Set(UserDefaults.standard.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
 
         let box = WeakBox<AppModel>()
-        sync = SyncEngine(paths: paths, log: log) { status in
+        var syncOptions = SyncEngine.Options()
+        syncOptions.accountDirectory = accounts
+        sync = SyncEngine(paths: paths, log: log, options: syncOptions) { status in
             Task { @MainActor in box.value?.mongoStatus = status }
         }
         box.value = self
@@ -371,6 +376,15 @@ final class AppModel: ObservableObject {
         windows.show("stats", title: "Claude Monitor Stats") { StatsView(model: model) }
     }
 
+    /// "What shipped" this week (D-022).
+    func showRecap() {
+        let settings = settings
+        let model = RecapModel(sync: sync)
+        windows.show("recap", title: "What shipped") {
+            RecapView(model: model, accountLabel: { $0.label(settings) })
+        }
+    }
+
     private func applyMongoConfig() {
         let uri = mongoURI
         let days = settings.retentionDays
@@ -505,6 +519,48 @@ final class HistoryModel: ObservableObject {
 }
 
 @MainActor
+final class RecapModel: ObservableObject {
+    /// 0 = this week, 1 = last week, …
+    @Published var weeksBack = 0 {
+        didSet { load() }
+    }
+    @Published private(set) var recap: WeeklyRecap?
+    @Published private(set) var error: String?
+    @Published private(set) var loading = false
+    private let sync: SyncEngine
+
+    init(sync: SyncEngine) {
+        self.sync = sync
+        load()
+    }
+
+    func load() {
+        loading = true
+        let weeksBack = weeksBack
+        Task {
+            do {
+                recap = try await sync.recap(weeksBack: weeksBack)
+                error = nil
+            } catch {
+                self.error = HistoryModel.describe(error)
+            }
+            loading = false
+        }
+    }
+
+    func open(_ url: String) {
+        if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+    }
+
+    /// Markdown of the week, for pasting into a note or a standup.
+    func copyMarkdown(accountLabel: (ClaudeAccount) -> String) {
+        guard let recap else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(RecapText.markdown(recap, accountLabel: accountLabel), forType: .string)
+    }
+}
+
+@MainActor
 final class StatsModel: ObservableObject {
     @Published var range = StatsRange.week {
         didSet { load() }
@@ -532,4 +588,12 @@ final class StatsModel: ObservableObject {
             loading = false
         }
     }
+
+    /// Puts a permission rule on the clipboard, for `permissions.allow` in settings.json.
+    func copy(_ rule: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("\"\(rule)\"", forType: .string)
+        copiedRule = rule
+    }
+    @Published private(set) var copiedRule: String?
 }

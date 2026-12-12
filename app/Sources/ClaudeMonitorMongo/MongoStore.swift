@@ -200,6 +200,99 @@ public struct MongoStore: PersistenceStore {
                             byAccount: buckets("account"))
     }
 
+    public func sessionRows(since: Date) async throws -> [SessionRow] {
+        let docs = try await findAll(Collection.sessions, filter: ["updated_at": ["$gte": bsonDate(since)] as Document],
+                                     sort: ["_id": 1])
+        return docs.compactMap { d in
+            guard let id = d["_id"] as? String, let last = d["last_event_at"] as? Date,
+                  let updated = d["updated_at"] as? Date else { return nil }
+            let account = (d["account_uuid"] as? String).map {
+                ClaudeAccount(uuid: $0, orgUuid: d["account_org"] as? String, email: d["account_email"] as? String,
+                              inferred: d["account_inferred"] as? Bool ?? false)
+            }
+            return SessionRow(id: id, repo: d["repo"] as? String, sourceRepo: d["source_repo"] as? String,
+                              cwd: d["cwd"] as? String, branch: d["branch"] as? String, title: d["title"] as? String,
+                              source: SessionSource(rawValue: d["source"] as? String ?? "") ?? .unknown,
+                              state: SessionState(rawValue: d["state"] as? String ?? "") ?? .idle,
+                              account: account, unchecked: d["unchecked"] as? Bool ?? false,
+                              lastEventAt: last, updatedAt: updated)
+        }
+    }
+
+    public func permissionPrompts(since: Date) async throws -> [PermissionPrompt] {
+        let reply = try await command([
+            "aggregate": Collection.events,
+            "pipeline": [
+                ["$match": ["ts": ["$gte": bsonDate(since)] as Document] as Document] as Document,
+                ["$setWindowFields": [
+                    "partitionBy": "$session_id",
+                    "sortBy": ["ts": 1, "event_id": 1] as Document,
+                    "output": ["next_ts": ["$shift": ["output": "$ts", "by": 1] as Document] as Document] as Document,
+                ] as Document] as Document,
+                ["$match": ["hook_event_name": "PermissionRequest"] as Document] as Document,
+                ["$project": ["session_id": 1, "ts": 1, "next_ts": 1, "tool_name": 1,
+                              "command": "$tool_input.command"] as Document] as Document,
+                ["$sort": ["ts": 1] as Document] as Document,
+            ] as Document,
+            "cursor": [:] as Document,
+        ])
+        return try await drain(reply, collection: Collection.events).compactMap { d in
+            guard let sid = d["session_id"] as? String, let ts = d["ts"] as? Date else { return nil }
+            return PermissionPrompt(sessionId: sid, at: ts, toolName: d["tool_name"] as? String ?? "?",
+                                    command: d["command"] as? String,
+                                    wait: (d["next_ts"] as? Date).map { InMemoryStore.ms($0.timeIntervalSince(ts)) })
+        }
+    }
+
+    public func transitions(from: Date, to: Date) async throws -> [StoredTransition] {
+        let docs = try await findAll(Collection.transitions, filter: [
+            "at": ["$gte": bsonDate(from), "$lt": bsonDate(to)] as Document,
+        ], sort: ["_id": 1])
+        return docs.compactMap { d in
+            guard let sid = d["session_id"] as? String, let at = d["at"] as? Date,
+                  let to = (d["to"] as? String).flatMap(SessionState.init(rawValue:)) else { return nil }
+            var t = StoredTransition(StateChange(sessionId: sid, from: (d["from"] as? String).flatMap(SessionState.init(rawValue:)),
+                                                 to: to, at: at))
+            if let id = d["_id"] as? String { t.id = id }
+            return t
+        }
+    }
+
+    public func pullRequests(from: Date, to: Date) async throws -> [String: [String]] {
+        let docs = try await findAll(Collection.events, filter: [
+            "ts": ["$gte": bsonDate(from), "$lt": bsonDate(to)] as Document,
+            "tool_response.gitOperation.pr.action": "created",
+        ], sort: ["ts": 1], projection: ["session_id": 1, "tool_response.gitOperation.pr.url": 1])
+        var result: [String: [String]] = [:]
+        for d in docs {
+            guard let sid = d["session_id"] as? String,
+                  let url = (((d["tool_response"] as? Document)?["gitOperation"] as? Document)?["pr"] as? Document)?["url"] as? String,
+                  !(result[sid] ?? []).contains(url) else { continue }
+            result[sid, default: []].append(url)
+        }
+        return result
+    }
+
+    /// Every document of a find, following the cursor.
+    private func findAll(_ collection: String, filter: Document, sort: Document,
+                         projection: Document? = nil) async throws -> [Document] {
+        var cmd: Document = ["find": collection, "filter": filter, "sort": sort, "batchSize": 1000]
+        if let projection { cmd["projection"] = projection }
+        return try await drain(try await command(cmd), collection: collection)
+    }
+
+    private func drain(_ reply: Document, collection: String) async throws -> [Document] {
+        var docs = try Self.firstBatch(reply)
+        var cursorId = (reply["cursor"] as? Document).flatMap { Self.int($0["id"]) } ?? 0
+        while cursorId != 0 {
+            let more = try await command(["getMore": cursorId, "collection": collection, "batchSize": 1000])
+            let cursor = more["cursor"] as? Document
+            for case let d as Document in (cursor?["nextBatch"] as? Document)?.values ?? [] { docs.append(d) }
+            cursorId = cursor.flatMap { Self.int($0["id"]) } ?? 0
+        }
+        return docs
+    }
+
     public func close() async {
         await (db.pool as? MongoCluster)?.disconnect()
     }
@@ -289,6 +382,9 @@ public struct MongoStore: PersistenceStore {
         doc["account_uuid"] = s.account?.uuid
         doc["account_org"] = s.account?.orgUuid
         doc["account_email"] = s.account?.email
+        doc["account_inferred"] = s.account?.inferred
+        doc["source_repo"] = s.sourceRepo
+        doc["unchecked"] = s.wasUnchecked
         doc["epic_key"] = s.epicKey
         doc["task_id"] = s.taskId
         doc["tty"] = s.tty

@@ -33,6 +33,7 @@ public struct SessionStore: Codable, Equatable, Sendable {
         var change: StateChange?
 
         absorbMetadata(e, into: &s, overwrite: !isLate)
+        if !isLate { absorbChecks(e, into: &s) }
         if !isLate {
             // The permission_prompt text is generic; keep PermissionRequest's "Permission: <tool>".
             let keepMessage = s.state == .needsPermission && e.notificationType == "permission_prompt"
@@ -60,6 +61,21 @@ public struct SessionStore: Codable, Equatable, Sendable {
     public mutating func setTitle(_ id: String, _ title: String) -> Bool {
         guard var s = sessions[id], s.title != title else { return false }
         s.title = title
+        sessions[id] = s
+        return true
+    }
+
+    /// Main repo and, for sessions from before hook v2, the config dir's account (D-022).
+    /// Returns true if anything changed.
+    @discardableResult
+    public mutating func setDerived(_ id: String, sourceRepo: String?, fallbackAccount: ClaudeAccount?) -> Bool {
+        guard var s = sessions[id] else { return false }
+        let before = s
+        if let sourceRepo { s.sourceRepo = sourceRepo }
+        // Never over an account the hook reported. A guess is replaced by what is found now,
+        // or dropped when nothing is (an earlier guess was the current login, D-023).
+        if s.account == nil || s.account?.inferred == true { s.account = fallbackAccount }
+        guard s != before else { return false }
         sessions[id] = s
         return true
     }
@@ -212,6 +228,22 @@ public struct SessionStore: Codable, Equatable, Sendable {
         guard let outer = chain.last(where: { $0.contains(".app/") }),
               let end = outer.range(of: ".app/") else { return nil }
         return String(outer[..<end.lowerBound]) + ".app"
+    }
+
+    /// A new prompt starts a fresh turn; edits and checks are tracked within it.
+    private func absorbChecks(_ e: HookEvent, into s: inout Session) {
+        switch e.kind {
+        case .userPromptSubmit:
+            s.editedAt = nil
+            s.checkedAt = nil
+        case .postToolUse:
+            if Verification.isEdit(toolName: e.toolName) { s.editedAt = e.ts }
+            if Verification.isCheck(toolName: e.toolName, command: e.tool?.command, skill: e.tool?.skill) {
+                s.checkedAt = e.ts
+            }
+        default:
+            break
+        }
     }
 
     private func absorbMetadata(_ e: HookEvent, into s: inout Session, overwrite: Bool) {

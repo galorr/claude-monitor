@@ -127,6 +127,29 @@ struct MongoIntegrationTests {
         // Nothing in a range after the data.
         #expect(try await mongo.stats(since: Date.distantFuture).sessions == 0)
 
+        // D-022 reads: rows, permission prompts, transitions and opened PRs agree.
+        let pr = StoredEvent.from(line: Data(("{\"session_id\":\"\(live.sessions.keys.sorted()[0])\",\"hook_event_name\":\"PostToolUse\","
+            + "\"ts\":\"\(Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(since.addingTimeInterval(120)))\","
+            + "\"event_id\":\"pr-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr create\"},"
+            + "\"tool_response\":{\"gitOperation\":{\"pr\":{\"url\":\"https://github.com/o/r/pull/9\",\"action\":\"created\"}}}}").utf8))!
+        for store in [mongo, mem] as [any PersistenceStore] { try await store.insertEvents([pr]) }
+        let memRows = try await mem.sessionRows(since: since)
+        let mongoRows = try await mongo.sessionRows(since: since)
+        #expect(mongoRows.map(\.id) == memRows.map(\.id))
+        #expect(mongoRows.map(\.unchecked) == memRows.map(\.unchecked))
+        #expect(mongoRows.map(\.sourceRepo) == memRows.map(\.sourceRepo))
+        let memPrompts = try await mem.permissionPrompts(since: since)
+        let mongoPrompts = try await mongo.permissionPrompts(since: since)
+        #expect(!memPrompts.isEmpty)
+        #expect(mongoPrompts.map(\.toolName) == memPrompts.map(\.toolName))
+        #expect(mongoPrompts.map(\.wait) == memPrompts.map(\.wait))
+        let until = Date().addingTimeInterval(86400 * 400)
+        #expect(try await mongo.transitions(from: since, to: until).map(\.id)
+                == mem.transitions(from: since, to: until).map(\.id))
+        let memPRs = try await mem.pullRequests(from: since, to: until)
+        #expect(try await mongo.pullRequests(from: since, to: until) == memPRs)
+        #expect(memPRs.values.flatMap { $0 } == ["https://github.com/o/r/pull/9"])
+
         let busiest = Dictionary(grouping: events, by: \.sessionId).max { $0.value.count < $1.value.count }!.key
         let memHistory = try await Self.allHistory(mem, busiest)
         let mongoHistory = try await Self.allHistory(mongo, busiest)

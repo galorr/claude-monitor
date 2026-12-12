@@ -5,7 +5,7 @@
 # Usage (settings.json): bash "<path>/claude-monitor-hook.sh"
 # Env overrides (tests): CLAUDE_MONITOR_EVENTS_FILE
 
-HOOK_VERSION=2
+HOOK_VERSION=3
 set +e
 trap 'exit 0' ERR INT TERM
 export LC_ALL=C
@@ -110,9 +110,19 @@ build() { # $1 = max string length
 
 line="$(build 400)"
 [ ${#line} -ge 3900 ] && line="$(build 120 | "$JQ" -c 'del(.env_names, .proc_chain)')"
-[ ${#line} -ge 3900 ] && line="$("$JQ" -c '{ts, event_id, hostname, hook_version, session_id,
+# Still too big (an Edit's patch, an MCP payload): keep the tool's name, its scalar inputs
+# (command, file_path, skill…) and the PR / push it made, drop every nested array/object.
+[ ${#line} -ge 3900 ] && line="$("$JQ" -c '
+  def flat: if type == "object" then with_entries(select(.value | type != "object" and type != "array")
+    | .value |= (if type == "string" then .[0:120] else . end)) else null end;
+  {ts, event_id, hostname, hook_version, session_id,
   hook_event_name, cwd, git_root, git_branch, claude_pid, tty, notification_type, source,
-  reason, account_uuid, account_org, account_email, truncated: true}' <<<"$line" 2>/dev/null)"
+  reason, account_uuid, account_org, account_email, tool_name,
+  tool_input: (.tool_input | flat),
+  tool_response: ((.tool_response | flat) as $r | if $r == null then null
+    else $r + (if (.tool_response.gitOperation | type) == "object" then {gitOperation: .tool_response.gitOperation} else {} end) end),
+  truncated: true} | with_entries(select(.value != null))' <<<"$line" 2>/dev/null)"
+[ ${#line} -ge 3900 ] && line="$("$JQ" -c 'del(.tool_input, .tool_response)' <<<"$line" 2>/dev/null)"
 [ -n "$line" ] && [ ${#line} -lt 4000 ] || exit 0
 
 mkdir -p "${OUT%/*}" 2>/dev/null

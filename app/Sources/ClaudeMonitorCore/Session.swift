@@ -98,11 +98,14 @@ public struct ClaudeAccount: Codable, Equatable, Hashable, Sendable {
     public var uuid: String
     public var orgUuid: String?
     public var email: String?
+    /// true when not reported by the hook but taken from the config dir's login (D-022).
+    public var inferred: Bool?
 
-    public init(uuid: String, orgUuid: String? = nil, email: String? = nil) {
+    public init(uuid: String, orgUuid: String? = nil, email: String? = nil, inferred: Bool = false) {
         self.uuid = uuid
         self.orgUuid = orgUuid
         self.email = email
+        self.inferred = inferred ? true : nil
     }
 
     /// The user's label, else the email, else the start of the uuid.
@@ -136,6 +139,11 @@ public struct Session: Codable, Equatable, Sendable, Identifiable {
     public var title: String?
     /// Claude account (D-021); nil for sessions seen before hook v2.
     public var account: ClaudeAccount?
+    /// Main repository folder name: a worktree counts as its repo (D-022).
+    public var sourceRepo: String?
+    /// This turn (since the last prompt): last file edit and last check (D-022).
+    public var editedAt: Date?
+    public var checkedAt: Date?
     public var state: SessionState
     public var lastEventAt: Date
     public var lastMessage: String?
@@ -155,6 +163,15 @@ public struct Session: Codable, Equatable, Sendable, Identifiable {
 
     /// Main label: what the session is about, else where it runs (D-019).
     public var displayName: String { title ?? displayRepo }
+
+    /// The turn edited files and no test / build / lint / check ran after the last edit (D-022).
+    public var wasUnchecked: Bool {
+        guard let edited = editedAt else { return false }
+        return (checkedAt ?? .distantPast) < edited
+    }
+
+    /// Shown on Done rows.
+    public var isUnchecked: Bool { state == .doneUnreviewed && wasUnchecked }
 }
 
 public struct StateChange: Equatable, Sendable {
@@ -233,6 +250,7 @@ public enum NotificationPolicy {
 
     public static func content(for session: Session) -> (title: String, subtitle: String, body: String) {
         var title = "\(session.displayName): \(session.state.displayName)"
+        if session.isUnchecked { title += ", unchecked" }
         if let task = session.taskId { title += " (\(task))" }
         // Where the terminal is: the working folder's name, then the branch.
         var subtitle = session.cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""

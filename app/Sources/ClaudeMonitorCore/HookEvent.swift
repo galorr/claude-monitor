@@ -130,6 +130,10 @@ public struct ToolCall: Equatable, Sendable {
     /// Agent: tool_response.agentId, and whether it was launched in the background.
     public var agentId: String?
     public var isAsync = false
+    /// Skill: tool_input.skill.
+    public var skill: String?
+    /// Any tool: the pull request it opened (tool_response.gitOperation.pr, action "created").
+    public var createdPullRequest: String?
     /// Artifact: tool_response.url / title / icon.
     public var url: String?
     public var title: String?
@@ -158,6 +162,11 @@ public struct ToolCall: Equatable, Sendable {
         t.url = str(response, "url")
         t.title = str(response, "title")
         t.icon = str(response, "icon") ?? str(input, "icon")
+        t.skill = str(input, "skill")
+        if let pr = (response?["gitOperation"] as? [String: Any])?["pr"] as? [String: Any],
+           pr["action"] as? String == "created" {
+            t.createdPullRequest = str(pr, "url")
+        }
         return t
     }
 }

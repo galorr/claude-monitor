@@ -472,9 +472,86 @@ Interactive sessions are unaffected. Headless runs are not a target of this app.
   uuid over a 6-colour palette (not `hashValue`, which changes per launch). Settings lists every
   account seen, each with a label field (`MonitorSettings.accountLabels`, uuid → label).
   History shows the email; Stats has "By account" (email, else uuid, else "(unknown)").
-- **Old sessions:** sessions from before hook v2 have no account until their next
-  SessionStart / prompt.
+- **Old sessions:** see D-022 (filled from the config dir's login).
 - **Clear closed sessions:** a Settings button removes every closed and presumed-dead session
   (also those already hidden by "Hide ended after") and their background tasks from the
   store and the snapshot, now. Mongo keeps their history. A later event for one of them
   creates it afresh. If the snapshot is ever lost, the events-file replay brings them back.
+
+## D-022 — What shipped, unchecked turns, interruptions; worktrees count as their repo
+- **Asked for after** the talk "Your attention is the bottleneck, not your agents" (Zack
+  Proser, AI Engineer Europe 2026): see what shipped in a week, flag work no check covered,
+  and find the interruptions worth removing.
+- **Stats regrouped in Core:** stores now return raw reads (`sessionRows`, `permissionPrompts`,
+  `transitions`, `pullRequests`; Mongo and the in-memory reference agree, checked by the
+  integration test) and the SyncEngine groups them. By repo and by account are no longer
+  Mongo `$group`s, so old documents get the same fixes as new ones without a migration.
+- **Worktrees → their repo (`SourceRepo`):** `<repo>/.claude/worktrees/<x>` and
+  `<repo>/.worktrees/<x>` by path alone (works after the worktree is deleted); otherwise the
+  first `.git` up from the cwd: a `.git` *file* whose `gitdir:` is `<main>/.git/worktrees/<x>`
+  belongs to `<main>` (sibling worktrees like `ace-wt-…`). A deleted sibling worktree keeps its
+  own folder name. Stored as `Session.sourceRepo` / Mongo `source_repo`; resolved per cwd
+  (cached) for rows without it. The row still shows the folder (D-019).
+- **Accounts for old sessions:** replaced by D-023 (the first version gave them the
+  config dir's *current* login, which merged two accounts into one).
+- **Unchecked:** per turn (reset on each prompt) the session keeps the time of the last
+  file edit (Edit / Write / MultiEdit / NotebookEdit) and of the last check: a Bash command
+  whose command words name a test runner, build, linter or type checker (`test.sh`,
+  `npm run lint`, `swift build`, `pytest`, `tsc`…; `git`/`cat`/`grep`… lines don't count),
+  the `verify` / `code-review` / `simplify` / `security-review` / `run` skills, or a browser
+  tool (behaviour check). Done with an edit after the last check → orange "Unchecked" on the
+  row and ", unchecked" in the notification title. Edits made through Bash (`sed -i`,
+  scripts) are invisible to it. Synced as `unchecked` for the recap.
+- **What keeps interrupting you (Stats):** every PermissionRequest in the range, with the
+  wait until the session's next event, grouped by what was asked: `Bash(<command prefix>)`
+  (skips `cd … &&`, `VAR=…`, `sudo`; two words for git/npm/gh/docker/…), else the tool name;
+  AskUserQuestion is "Questions from Claude" (no rule). Sorted by total waiting; each row can
+  copy the permission rule (`Bash(npm test:*)`, `WebFetch`) for `permissions.allow`.
+- **What shipped (`This week…` window):** sessions whose last event is in the week (Monday
+  start; this / last / 2 weeks ago), by day, each with title, main repo, branch, account,
+  working time (time in `working` from the transitions, clipped to the week; a stretch with
+  no later transition counts at most 2 h) and the PRs it opened (`tool_response.gitOperation.pr`
+  with action `created`). A session with neither working time nor a PR is left out. Totals
+  and per-repo counts on top; "Copy as Markdown" for a standup or note. Needs Mongo, like Stats.
+- **Hook v3:** when a line is still over 4 KB after the second pass, the last fallback now
+  keeps `tool_name`, the scalar fields of `tool_input` / `tool_response` (120 chars) and
+  `gitOperation`, instead of dropping them. 1,661 PostToolUse lines in the log had lost their
+  tool name that way (large Edit patches), which would have hidden edits and PRs.
+- **Settings scroll (follow-up):** with the Accounts list and the clear button, Settings no
+  longer fit under a long list. It now sits in a ScrollView sized to its measured height,
+  capped to the screen's visible height minus the list (≤ 520), header and footer (at least
+  220 pt), the same measure-then-cap trick as the list (a bare ScrollView collapses to zero in
+  the MenuBarExtra window).
+
+## D-023 — Old sessions' account from what Claude Code left on disk
+- **Problem:** D-022 gave every session without a hook-reported account the config dir's
+  current login (`gal.claude`). The user has two accounts on one config dir and switched
+  around 5 Dec, so ~830 `gal.orr` sessions were shown as `gal.claude`.
+- **Sources, most exact first (`AccountDirectory`):**
+  1. what the hook reported (v2+), never overridden;
+  2. the desktop app files each session under
+     `~/Library/Application Support/Claude/claude-code-sessions/<account uuid>/<org>/local_*.json`,
+     whose head names the CLI session (`"cliSessionId"`): exact for desktop sessions;
+  3. the transcript: Claude Code puts the login in the context ("The user's email address
+     is <email>"); the first occurrence in the first 8 MB is read once per session (misses
+     retried after a minute, as a new session writes it later). 1,162 of 1,236 transcripts
+     have it;
+  4. the timeline (stats and recap only): the one account all known sessions within ±3
+     days used, or, with none that close, the nearest known sessions on both sides if they
+     agree. When both accounts were in use, the session stays "(unknown)". Needed because
+     Claude Code had already deleted ~214 old transcripts.
+  The current login is no longer used as a fallback anywhere.
+- **uuid ↔ email:** paired from `~/.claude.json` and its backups (`~/.claude.json*`, oldest
+  first, so the current login wins) and from accounts the hook reported. An email with no
+  known uuid becomes `email:<email>`.
+- **Result on the real data (1,431 sessions):** 584 `gal.orr` + 560 `gal.claude` exact
+  from disk, 244 more `gal.orr` by timeline, 43 unknown. The first pass reads ~1,400
+  transcript heads in ~0.7 s; later passes are cached (ms).
+- **Live store:** the engine shares the directory with the sync; a session whose account was
+  only a guess gets the directory's answer, or none (the D-022 guesses are dropped).
+- **Follow-up:** Settings → Accounts listed only the accounts of sessions currently in the
+  panel, so an account with no session there (gal.orr) could not be labelled. It now lists
+  every account known on disk (logins in `~/.claude.json*`, hook reports) too. The
+  transcript scan now requires Claude Code's own wording after the email (". Use this email
+  address…" / ". Use it only to identify…"), so an email quoted in a conversation (test
+  strings, pasted text) is never taken for the login.

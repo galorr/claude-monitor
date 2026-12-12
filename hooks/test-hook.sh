@@ -40,6 +40,12 @@ CLAUDE_CONFIG_DIR="$TMP/nowhere" check "missing config: no account, line kept" 1
   '{"session_id":"s1","hook_event_name":"UserPromptSubmit","prompt":"hi","cwd":"/"}'
 CLAUDE_CONFIG_DIR="$TMP/cfg" check "no file read on other events" 1 '(has("account_uuid")|not)' \
   '{"session_id":"s1","hook_event_name":"Stop","cwd":"/"}'
+# D-022: a huge Edit keeps its tool name and file path; a huge gh pr create keeps the PR.
+patch=$(printf '"line %s",' $(seq 1 400)); patch="[${patch%,}]"
+check "huge Edit keeps tool_name" 1 '.truncated and .tool_name=="Edit" and .tool_input.file_path=="/x.swift"' \
+  '{"session_id":"s1","hook_event_name":"PostToolUse","cwd":"/","tool_name":"Edit","tool_input":{"file_path":"/x.swift","old_string":"a","new_string":"b"},"tool_response":{"structuredPatch":'"$patch"',"filePath":"/x.swift"}}'
+check "huge Bash keeps the PR" 1 '.tool_name=="Bash" and .tool_response.gitOperation.pr.action=="created"' \
+  '{"session_id":"s1","hook_event_name":"PostToolUse","cwd":"/","tool_name":"Bash","tool_input":{"command":"gh pr create"},"tool_response":{"stdout":"x","gitOperation":{"pr":{"number":7,"url":"https://github.com/o/r/pull/7","action":"created"}},"lines":'"$patch"'}}'
 check "malformed input" 0 '' 'not json'
 check "empty input" 0 '' ''
 awk 'length($0) >= 4000 { print "FAIL line over 4KB"; exit 1 }' "$CLAUDE_MONITOR_EVENTS_FILE" || fail=1

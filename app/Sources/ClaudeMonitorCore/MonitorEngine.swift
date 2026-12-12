@@ -39,9 +39,13 @@ public final class MonitorEngine: @unchecked Sendable {
     static let pollInterval: DispatchTimeInterval = .seconds(2)
     static let sweepInterval: DispatchTimeInterval = .seconds(60)
 
+    private let accountDirectory: AccountDirectory?
+
     public init(paths: AppPaths, log: AppLog,
                 isAlive: @escaping @Sendable (Int) -> Bool = MonitorEngine.processIsAlive,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                accountDirectory: AccountDirectory? = nil) {
+        self.accountDirectory = accountDirectory
         self.paths = paths
         self.log = log
         self.isAlive = isAlive
@@ -55,7 +59,9 @@ public final class MonitorEngine: @unchecked Sendable {
             self.listener = listener
             loadSnapshot()
             backfillJournalIfMissing()
-            if refreshTitles(Set(snapshot.store.sessions.keys)) { persist() }
+            let all = Set(snapshot.store.sessions.keys)
+            let titles = refreshTitles(all)
+            if refreshDerived(all) || titles { persist() }
             publish(changed: Array(snapshot.store.sessions.keys))
             ingest()
             sweep()
@@ -200,6 +206,7 @@ public final class MonitorEngine: @unchecked Sendable {
             if result.lines.isEmpty { break }
         }
         if refreshTitles(touched) { changed = true }
+        if refreshDerived(touched) { changed = true }
         if changed {
             record(changes)
             persist()
@@ -218,6 +225,33 @@ public final class MonitorEngine: @unchecked Sendable {
                   let path = s.transcriptPath ?? s.cwd.map({ TranscriptTitle.defaultPath(sessionId: id, cwd: $0) }),
                   let title = TranscriptTitle.read(path: path) else { continue }
             if snapshot.store.setTitle(id, title) { changed = true }
+        }
+        return changed
+    }
+
+    private var repoByCwd: [String: String] = [:]
+
+    /// Main repo of each touched session, and for sessions the hook gave no account, the
+    /// one the desktop app's files or the transcript name (D-023). Lookups are cached.
+    private func refreshDerived(_ ids: Set<String>) -> Bool {
+        var changed = false
+        for id in ids {
+            guard let s = snapshot.store.sessions[id] else { continue }
+            var repo: String?
+            if let cwd = s.cwd {
+                if let cached = repoByCwd[cwd] { repo = cached } else {
+                    repo = SourceRepo.name(cwd: cwd, fallback: s.repo)
+                    if let repo { repoByCwd[cwd] = repo }
+                }
+            }
+            var fallback: ClaudeAccount?
+            if let a = s.account, a.inferred != true {
+                accountDirectory?.learn(a)
+            } else {
+                // D-023: desktop files / transcript first; the current login only as a last guess.
+                fallback = accountDirectory?.account(sessionId: id, transcriptPath: s.transcriptPath, cwd: s.cwd)
+            }
+            if snapshot.store.setDerived(id, sourceRepo: repo, fallbackAccount: fallback) { changed = true }
         }
         return changed
     }
@@ -284,8 +318,21 @@ public final class MonitorEngine: @unchecked Sendable {
                          artifacts: snapshot.store.visibleArtifacts,
                          notify: notify,
                          changed: changed.compactMap { snapshot.store.sessions[$0] },
-                         accounts: snapshot.store.accounts,
+                         accounts: Self.mergeAccounts(snapshot.store.accounts, accountDirectory?.knownAccounts() ?? []),
                          endedCount: snapshot.store.endedCount))
+    }
+
+    /// Accounts of the stored sessions plus every account known on disk, one per uuid
+    /// (the sessions' copy wins), so Settings can label an account with no session listed.
+    static func mergeAccounts(_ sessions: [ClaudeAccount], _ known: [ClaudeAccount]) -> [ClaudeAccount] {
+        var byId: [String: ClaudeAccount] = [:]
+        for a in known { byId[a.uuid] = a }
+        for var a in sessions {
+            a.inferred = nil
+            if a.email == nil { a.email = byId[a.uuid]?.email }
+            byId[a.uuid] = a
+        }
+        return byId.values.sorted { ($0.email ?? "~", $0.uuid) < ($1.email ?? "~", $1.uuid) }
     }
 
     private func startWatching() {

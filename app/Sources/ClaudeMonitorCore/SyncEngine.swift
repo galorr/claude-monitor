@@ -94,6 +94,9 @@ public actor SyncEngine {
         /// connection cannot stall the sync while it still says "connected".
         public var operationTimeout: Duration = .seconds(30)
 
+        /// Finds old sessions' accounts on disk (D-023); nil = only the fallback login.
+        public var accountDirectory: AccountDirectory?
+
         public init() {}
     }
 
@@ -164,9 +167,40 @@ public actor SyncEngine {
         return try await store.history(sessionId: sessionId, after: cursor, limit: limit)
     }
 
+    /// Store stats, with repo and account regrouped in Core (worktrees → their repo,
+    /// sessions without an account → the default login) and the interruptions (D-022).
     public func stats(_ range: StatsRange, now: Date = Date()) async throws -> SessionStats {
         guard let store else { throw SyncError.notConnected }
-        return try await store.stats(since: now.addingTimeInterval(-range.duration))
+        let since = now.addingTimeInterval(-range.duration)
+        var stats = try await store.stats(since: since)
+        let resolver = try await makeResolver(store)
+        let rows = resolver.resolve(try await store.sessionRows(since: since))
+        stats.byRepo = StatsMath.buckets(Dictionary(grouping: rows) { $0.sourceRepo ?? StatsMath.noRepo }.mapValues(\.count))
+        stats.byAccount = StatsMath.buckets(Dictionary(grouping: rows) {
+            $0.account?.email ?? $0.account?.uuid ?? StatsMath.noAccount
+        }.mapValues(\.count))
+        stats.interruptions = Interruptions.summarize(try await store.permissionPrompts(since: since))
+        return stats
+    }
+
+    /// "What shipped": the week starting `weeksBack` Mondays ago (D-022).
+    public func recap(weeksBack: Int, now: Date = Date(), calendar: Calendar = .current) async throws -> WeeklyRecap {
+        guard let store else { throw SyncError.notConnected }
+        let from = WeeklyRecap.weekStart(now, weeksBack: weeksBack, calendar: calendar)
+        let to = calendar.date(byAdding: .day, value: 7, to: from) ?? now
+        // Sessions updated after the week may still have been active in it.
+        let rows = try await store.sessionRows(since: from)
+        let transitions = try await store.transitions(from: from.addingTimeInterval(-86400), to: to)
+        let prs = try await store.pullRequests(from: from, to: to)
+        return WeeklyRecap.build(rows: rows, transitions: transitions, prs: prs, from: from, to: to,
+                                 now: now, resolver: try await makeResolver(store), calendar: calendar)
+    }
+
+    /// The account timeline is learnt from every stored session (D-023).
+    private func makeResolver(_ store: any PersistenceStore) async throws -> RowResolver {
+        let resolver = RowResolver(directory: options.accountDirectory)
+        resolver.learnTimeline(try await store.sessionRows(since: .distantPast))
+        return resolver
     }
 
     public var currentStatus: Status { status }
