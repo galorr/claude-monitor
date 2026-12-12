@@ -20,6 +20,11 @@ private struct ContentHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+private struct SettingsHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 struct SessionListView: View {
     @ObservedObject var model: AppModel
 
@@ -122,7 +127,18 @@ struct SessionListView: View {
             }
             Divider()
             if model.showSettings {
-                SettingsPanel(model: model)
+                // Scrolls when it does not fit on the screen under the list (same
+                // measure-then-cap trick as the list: a bare ScrollView collapses here).
+                ScrollView {
+                    SettingsPanel(model: model)
+                        .background(GeometryReader { geo in
+                            Color.clear.preference(key: SettingsHeightKey.self, value: geo.size.height)
+                        })
+                }
+                .frame(height: min(max(model.settingsHeight, 60), settingsMaxHeight))
+                .onPreferenceChange(SettingsHeightKey.self) { height in
+                    MainActor.assumeIsolated { model.settingsHeight = height }
+                }
                 Divider()
             }
             HStack {
@@ -199,6 +215,14 @@ struct SessionListView: View {
                    onMarkReviewed: { model.markReviewed(session) })
             .id(session.id)
         Divider()
+    }
+
+    /// Screen height left for Settings once the list, header and footer are placed.
+    private var settingsMaxHeight: CGFloat {
+        let screen = NSScreen.main?.visibleFrame.height ?? 800
+        let list = model.sessions.isEmpty && model.tasks.isEmpty && model.artifacts.isEmpty
+            && model.processTabs.isEmpty ? 120 : min(max(model.listHeight, 60), 520)
+        return max(220, screen - list - 160)
     }
 
     private var mongoStatusColor: Color {

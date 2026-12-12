@@ -43,6 +43,8 @@ final class AppModel: ObservableObject {
     @Published var highlightedSessionId: String?
     /// View layout only: measured height of the session rows (no @State without Xcode, D-009).
     @Published var listHeight: CGFloat = 0
+    /// Measured height of the Settings panel, for its scroll view.
+    @Published var settingsHeight: CGFloat = 0
     @Published var showSettings = false
     @Published private(set) var mongoStatus = SyncEngine.Status.notConfigured
     /// The URI field in Settings; saved to the Keychain only on "Save".
