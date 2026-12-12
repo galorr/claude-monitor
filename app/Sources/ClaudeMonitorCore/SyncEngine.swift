@@ -93,6 +93,10 @@ public actor SyncEngine {
         /// A store call that takes longer counts as a failure (reconnect), so a hung
         /// connection cannot stall the sync while it still says "connected".
         public var operationTimeout: Duration = .seconds(30)
+        /// Account for stored sessions that have none (D-022): the default config dir's login.
+        public var fallbackAccount: @Sendable () -> ClaudeAccount? = {
+            ClaudeConfig.account(stateFile: ClaudeConfig.stateFile(configDir: NSHomeDirectory() + "/.claude"))
+        }
 
         public init() {}
     }
@@ -164,9 +168,38 @@ public actor SyncEngine {
         return try await store.history(sessionId: sessionId, after: cursor, limit: limit)
     }
 
+    /// Store stats, with repo and account regrouped in Core (worktrees → their repo,
+    /// sessions without an account → the default login) and the interruptions (D-022).
     public func stats(_ range: StatsRange, now: Date = Date()) async throws -> SessionStats {
         guard let store else { throw SyncError.notConnected }
-        return try await store.stats(since: now.addingTimeInterval(-range.duration))
+        let since = now.addingTimeInterval(-range.duration)
+        var stats = try await store.stats(since: since)
+        let resolver = makeResolver()
+        let rows = resolver.resolve(try await store.sessionRows(since: since))
+        stats.byRepo = StatsMath.buckets(Dictionary(grouping: rows) { $0.sourceRepo ?? StatsMath.noRepo }.mapValues(\.count))
+        stats.byAccount = StatsMath.buckets(Dictionary(grouping: rows) {
+            $0.account?.email ?? $0.account?.uuid ?? StatsMath.noAccount
+        }.mapValues(\.count))
+        stats.interruptions = Interruptions.summarize(try await store.permissionPrompts(since: since))
+        return stats
+    }
+
+    /// "What shipped": the week starting `weeksBack` Mondays ago (D-022).
+    public func recap(weeksBack: Int, now: Date = Date(), calendar: Calendar = .current) async throws -> WeeklyRecap {
+        guard let store else { throw SyncError.notConnected }
+        let from = WeeklyRecap.weekStart(now, weeksBack: weeksBack, calendar: calendar)
+        let to = calendar.date(byAdding: .day, value: 7, to: from) ?? now
+        // Sessions updated after the week may still have been active in it.
+        let rows = try await store.sessionRows(since: from)
+        let transitions = try await store.transitions(from: from.addingTimeInterval(-86400), to: to)
+        let prs = try await store.pullRequests(from: from, to: to)
+        return WeeklyRecap.build(rows: rows, transitions: transitions, prs: prs, from: from, to: to,
+                                 now: now, resolver: makeResolver(), calendar: calendar)
+    }
+
+    /// Fallback account = whoever is logged in to the default config dir now.
+    private func makeResolver() -> RowResolver {
+        RowResolver(fallbackAccount: options.fallbackAccount())
     }
 
     public var currentStatus: Status { status }
