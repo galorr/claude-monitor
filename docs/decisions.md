@@ -472,9 +472,50 @@ Interactive sessions are unaffected. Headless runs are not a target of this app.
   uuid over a 6-colour palette (not `hashValue`, which changes per launch). Settings lists every
   account seen, each with a label field (`MonitorSettings.accountLabels`, uuid → label).
   History shows the email; Stats has "By account" (email, else uuid, else "(unknown)").
-- **Old sessions:** sessions from before hook v2 have no account until their next
-  SessionStart / prompt.
+- **Old sessions:** see D-022 (filled from the config dir's login).
 - **Clear closed sessions:** a Settings button removes every closed and presumed-dead session
   (also those already hidden by "Hide ended after") and their background tasks from the
   store and the snapshot, now. Mongo keeps their history. A later event for one of them
   creates it afresh. If the snapshot is ever lost, the events-file replay brings them back.
+
+## D-022 — What shipped, unchecked turns, interruptions; worktrees count as their repo
+- **Asked for after** the talk "Your attention is the bottleneck, not your agents" (Zack
+  Proser, AI Engineer Europe 2026): see what shipped in a week, flag work no check covered,
+  and find the interruptions worth removing.
+- **Stats regrouped in Core:** stores now return raw reads (`sessionRows`, `permissionPrompts`,
+  `transitions`, `pullRequests`; Mongo and the in-memory reference agree, checked by the
+  integration test) and the SyncEngine groups them. By repo and by account are no longer
+  Mongo `$group`s, so old documents get the same fixes as new ones without a migration.
+- **Worktrees → their repo (`SourceRepo`):** `<repo>/.claude/worktrees/<x>` and
+  `<repo>/.worktrees/<x>` by path alone (works after the worktree is deleted); otherwise the
+  first `.git` up from the cwd: a `.git` *file* whose `gitdir:` is `<main>/.git/worktrees/<x>`
+  belongs to `<main>` (sibling worktrees like `ace-wt-…`). A deleted sibling worktree keeps its
+  own folder name. Stored as `Session.sourceRepo` / Mongo `source_repo`; resolved per cwd
+  (cached) for rows without it. The row still shows the folder (D-019).
+- **Accounts for old sessions:** before hook v2 there was no account (≈1,400 Mongo
+  sessions, shown as "(unknown)"). They get the login of their config dir (from the
+  transcript path; `~/.claude` → `~/.claude.json`), marked `inferred`. Right unless the
+  login changed since; there has only ever been one config dir and one account here.
+- **Unchecked:** per turn (reset on each prompt) the session keeps the time of the last
+  file edit (Edit / Write / MultiEdit / NotebookEdit) and of the last check: a Bash command
+  whose command words name a test runner, build, linter or type checker (`test.sh`,
+  `npm run lint`, `swift build`, `pytest`, `tsc`…; `git`/`cat`/`grep`… lines don't count),
+  the `verify` / `code-review` / `simplify` / `security-review` / `run` skills, or a browser
+  tool (behaviour check). Done with an edit after the last check → orange "Unchecked" on the
+  row and ", unchecked" in the notification title. Edits made through Bash (`sed -i`,
+  scripts) are invisible to it. Synced as `unchecked` for the recap.
+- **What keeps interrupting you (Stats):** every PermissionRequest in the range, with the
+  wait until the session's next event, grouped by what was asked: `Bash(<command prefix>)`
+  (skips `cd … &&`, `VAR=…`, `sudo`; two words for git/npm/gh/docker/…), else the tool name;
+  AskUserQuestion is "Questions from Claude" (no rule). Sorted by total waiting; each row can
+  copy the permission rule (`Bash(npm test:*)`, `WebFetch`) for `permissions.allow`.
+- **What shipped (`This week…` window):** sessions whose last event is in the week (Monday
+  start; this / last / 2 weeks ago), by day, each with title, main repo, branch, account,
+  working time (time in `working` from the transitions, clipped to the week; a stretch with
+  no later transition counts at most 2 h) and the PRs it opened (`tool_response.gitOperation.pr`
+  with action `created`). A session with neither working time nor a PR is left out. Totals
+  and per-repo counts on top; "Copy as Markdown" for a standup or note. Needs Mongo, like Stats.
+- **Hook v3:** when a line is still over 4 KB after the second pass, the last fallback now
+  keeps `tool_name`, the scalar fields of `tool_input` / `tool_response` (120 chars) and
+  `gitOperation`, instead of dropping them. 1,661 PostToolUse lines in the log had lost their
+  tool name that way (large Edit patches), which would have hidden edits and PRs.

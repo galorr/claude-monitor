@@ -371,6 +371,15 @@ final class AppModel: ObservableObject {
         windows.show("stats", title: "Claude Monitor Stats") { StatsView(model: model) }
     }
 
+    /// "What shipped" this week (D-022).
+    func showRecap() {
+        let settings = settings
+        let model = RecapModel(sync: sync)
+        windows.show("recap", title: "What shipped") {
+            RecapView(model: model, accountLabel: { $0.label(settings) })
+        }
+    }
+
     private func applyMongoConfig() {
         let uri = mongoURI
         let days = settings.retentionDays
@@ -505,6 +514,48 @@ final class HistoryModel: ObservableObject {
 }
 
 @MainActor
+final class RecapModel: ObservableObject {
+    /// 0 = this week, 1 = last week, …
+    @Published var weeksBack = 0 {
+        didSet { load() }
+    }
+    @Published private(set) var recap: WeeklyRecap?
+    @Published private(set) var error: String?
+    @Published private(set) var loading = false
+    private let sync: SyncEngine
+
+    init(sync: SyncEngine) {
+        self.sync = sync
+        load()
+    }
+
+    func load() {
+        loading = true
+        let weeksBack = weeksBack
+        Task {
+            do {
+                recap = try await sync.recap(weeksBack: weeksBack)
+                error = nil
+            } catch {
+                self.error = HistoryModel.describe(error)
+            }
+            loading = false
+        }
+    }
+
+    func open(_ url: String) {
+        if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+    }
+
+    /// Markdown of the week, for pasting into a note or a standup.
+    func copyMarkdown(accountLabel: (ClaudeAccount) -> String) {
+        guard let recap else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(RecapText.markdown(recap, accountLabel: accountLabel), forType: .string)
+    }
+}
+
+@MainActor
 final class StatsModel: ObservableObject {
     @Published var range = StatsRange.week {
         didSet { load() }
@@ -532,4 +583,12 @@ final class StatsModel: ObservableObject {
             loading = false
         }
     }
+
+    /// Puts a permission rule on the clipboard, for `permissions.allow` in settings.json.
+    func copy(_ rule: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("\"\(rule)\"", forType: .string)
+        copiedRule = rule
+    }
+    @Published private(set) var copiedRule: String?
 }

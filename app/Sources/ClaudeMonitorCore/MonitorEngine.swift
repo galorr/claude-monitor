@@ -39,9 +39,14 @@ public final class MonitorEngine: @unchecked Sendable {
     static let pollInterval: DispatchTimeInterval = .seconds(2)
     static let sweepInterval: DispatchTimeInterval = .seconds(60)
 
+    /// Login of a config dir's state file (D-022); injectable so tests never read ~.
+    private let loginAccount: @Sendable (String) -> ClaudeAccount?
+
     public init(paths: AppPaths, log: AppLog,
                 isAlive: @escaping @Sendable (Int) -> Bool = MonitorEngine.processIsAlive,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                loginAccount: @escaping @Sendable (String) -> ClaudeAccount? = ClaudeConfig.account(stateFile:)) {
+        self.loginAccount = loginAccount
         self.paths = paths
         self.log = log
         self.isAlive = isAlive
@@ -55,7 +60,9 @@ public final class MonitorEngine: @unchecked Sendable {
             self.listener = listener
             loadSnapshot()
             backfillJournalIfMissing()
-            if refreshTitles(Set(snapshot.store.sessions.keys)) { persist() }
+            let all = Set(snapshot.store.sessions.keys)
+            let titles = refreshTitles(all)
+            if refreshDerived(all) || titles { persist() }
             publish(changed: Array(snapshot.store.sessions.keys))
             ingest()
             sweep()
@@ -200,6 +207,7 @@ public final class MonitorEngine: @unchecked Sendable {
             if result.lines.isEmpty { break }
         }
         if refreshTitles(touched) { changed = true }
+        if refreshDerived(touched) { changed = true }
         if changed {
             record(changes)
             persist()
@@ -220,6 +228,37 @@ public final class MonitorEngine: @unchecked Sendable {
             if snapshot.store.setTitle(id, title) { changed = true }
         }
         return changed
+    }
+
+    private var repoByCwd: [String: String] = [:]
+    private var accountByConfigDir: [String: (account: ClaudeAccount?, at: Date)] = [:]
+
+    /// Main repo of each touched session, and the config dir's login for sessions the
+    /// hook gave no account (D-022). File reads are cached (repo per cwd, login 5 min).
+    private func refreshDerived(_ ids: Set<String>) -> Bool {
+        var changed = false
+        for id in ids {
+            guard let s = snapshot.store.sessions[id] else { continue }
+            var repo: String?
+            if let cwd = s.cwd {
+                if let cached = repoByCwd[cwd] { repo = cached } else {
+                    repo = SourceRepo.name(cwd: cwd, fallback: s.repo)
+                    if let repo { repoByCwd[cwd] = repo }
+                }
+            }
+            let fallback = s.account == nil ? configAccount(transcriptPath: s.transcriptPath) : nil
+            if snapshot.store.setDerived(id, sourceRepo: repo, fallbackAccount: fallback) { changed = true }
+        }
+        return changed
+    }
+
+    private func configAccount(transcriptPath: String?) -> ClaudeAccount? {
+        let dir = ClaudeConfig.configDir(transcriptPath: transcriptPath) ?? NSHomeDirectory() + "/.claude"
+        let at = now()
+        if let cached = accountByConfigDir[dir], at.timeIntervalSince(cached.at) < 300 { return cached.account }
+        let account = loginAccount(ClaudeConfig.stateFile(configDir: dir))
+        accountByConfigDir[dir] = (account, at)
+        return account
     }
 
     private func sweep() {

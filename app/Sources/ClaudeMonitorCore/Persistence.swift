@@ -16,6 +16,14 @@ public protocol PersistenceStore: Sendable {
     /// Newest first. Pass the previous page's `next` to continue.
     func history(sessionId: String, after cursor: HistoryCursor?, limit: Int) async throws -> HistoryPage
     func stats(since: Date) async throws -> SessionStats
+    /// Sessions updated at or after `since` (D-022: stats and the recap group them in Core).
+    func sessionRows(since: Date) async throws -> [SessionRow]
+    /// PermissionRequest events at or after `since`, each with the wait until the session's next event.
+    func permissionPrompts(since: Date) async throws -> [PermissionPrompt]
+    /// Transitions in [from, to).
+    func transitions(from: Date, to: Date) async throws -> [StoredTransition]
+    /// Pull requests opened in [from, to), by session.
+    func pullRequests(from: Date, to: Date) async throws -> [String: [String]]
     func close() async
 }
 
@@ -132,6 +140,8 @@ public struct SessionStats: Equatable, Sendable {
     public var byRepo: [Bucket]
     /// By account email (D-021); "(unknown)" for sessions without one.
     public var byAccount: [Bucket]
+    /// What interrupted the user, most waiting first (D-022). Filled by the sync engine.
+    public var interruptions: [InterruptionBucket] = []
     /// Median time from entering needs_permission to the next state.
     public var medianPermissionWait: TimeInterval?
     /// Median time from done_unreviewed to reviewed (only turns that were reviewed).
@@ -281,6 +291,45 @@ public actor InMemoryStore: PersistenceStore {
                             medianReviewDelay: StatsMath.median(waits.review),
                             byAccount: count { $0.account?.email ?? $0.account?.uuid ?? StatsMath.noAccount })
     }
+
+    public func sessionRows(since: Date) async throws -> [SessionRow] {
+        try check()
+        return sessions.values.filter { $0.updatedAt >= since }.map(SessionRow.init).sorted { $0.id < $1.id }
+    }
+
+    public func permissionPrompts(since: Date) async throws -> [PermissionPrompt] {
+        try check()
+        var result: [PermissionPrompt] = []
+        for list in Dictionary(grouping: events.values, by: \.sessionId).values {
+            let ordered = list.sorted { $0.ts != $1.ts ? $0.ts < $1.ts : $0.eventId < $1.eventId }
+            for (i, e) in ordered.enumerated() where e.name == "PermissionRequest" && e.ts >= since {
+                guard let decoded = try? HookEvent.decode(e.json) else { continue }
+                let next = i + 1 < ordered.count ? ordered[i + 1].ts : nil
+                result.append(PermissionPrompt(sessionId: e.sessionId, at: e.ts,
+                                               toolName: decoded.toolName ?? "?", command: decoded.tool?.command,
+                                               wait: next.map { Self.ms($0.timeIntervalSince(e.ts)) }))
+            }
+        }
+        return result.sorted { $0.at < $1.at }
+    }
+
+    public func transitions(from: Date, to: Date) async throws -> [StoredTransition] {
+        try check()
+        return transitions.values.filter { $0.at >= from && $0.at < to }.sorted { $0.id < $1.id }
+    }
+
+    public func pullRequests(from: Date, to: Date) async throws -> [String: [String]] {
+        try check()
+        var result: [String: [String]] = [:]
+        for e in events.values.sorted(by: { $0.ts < $1.ts }) where e.ts >= from && e.ts < to {
+            guard let url = (try? HookEvent.decode(e.json))?.tool?.createdPullRequest else { continue }
+            if !(result[e.sessionId] ?? []).contains(url) { result[e.sessionId, default: []].append(url) }
+        }
+        return result
+    }
+
+    /// Whole milliseconds, like Mongo date arithmetic.
+    public static func ms(_ t: TimeInterval) -> TimeInterval { (t * 1000).rounded() / 1000 }
 
     public func close() async {}
 
