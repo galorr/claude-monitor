@@ -32,6 +32,9 @@ final class AppModel: ObservableObject {
     /// Background work and recent artifacts, for their list sections (D-017).
     @Published private(set) var tasks: [BackgroundJob] = []
     @Published private(set) var artifacts: [ArtifactRecord] = []
+    /// Accounts seen in the sessions, and ended sessions still stored (D-021).
+    @Published private(set) var accounts: [ClaudeAccount] = []
+    @Published private(set) var endedCount = 0
     /// Busy or leftover processes started by sessions, and CPU per session (D-018).
     @Published private(set) var processTabs: [ProcessTab] = []
     @Published private(set) var cpuBySession: [String: Double] = [:]
@@ -241,6 +244,22 @@ final class AppModel: ObservableObject {
         engine.markAllDoneReviewed()
     }
 
+    /// "Clear closed sessions" (D-021): closed and presumed-dead sessions leave the list.
+    func clearEndedSessions() {
+        for s in sessions where s.state.isEnded { notifier?.clear(sessionId: s.id) }
+        engine.clearEnded()
+    }
+
+    func setAccountLabel(_ uuid: String, _ label: String) {
+        updateSettings { $0.accountLabels[uuid] = label.isEmpty ? nil : label }
+    }
+
+    /// The row's account badge: only once more than one account has been seen (D-021).
+    func accountBadge(for session: Session) -> (label: String, colorIndex: Int)? {
+        guard accounts.count > 1, let a = session.account else { return nil }
+        return (a.label(settings), a.colorIndex(AccountBadge.palette.count))
+    }
+
     func updateSettings(_ change: (inout MonitorSettings) -> Void) {
         var next = settings
         change(&next)
@@ -373,6 +392,8 @@ final class AppModel: ObservableObject {
         attentionCount = update.attentionCount
         tasks = update.tasks
         artifacts = update.artifacts
+        if update.accounts != accounts { accounts = update.accounts }
+        endedCount = update.endedCount
         processMonitor.updateSessions(update.sessions)
         for s in update.notify { notifier?.post(s) }
         // A session that left a notifying state no longer needs its banner.

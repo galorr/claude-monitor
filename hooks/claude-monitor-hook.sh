@@ -5,7 +5,7 @@
 # Usage (settings.json): bash "<path>/claude-monitor-hook.sh"
 # Env overrides (tests): CLAUDE_MONITOR_EVENTS_FILE
 
-HOOK_VERSION=1
+HOOK_VERSION=2
 set +e
 trap 'exit 0' ERR INT TERM
 export LC_ALL=C
@@ -63,6 +63,24 @@ case "$input" in
   *'"SessionStart"'*) env_names="$(compgen -e | tr '\n' ' ')" ;;
 esac
 
+# --- which Claude account runs the session (D-021) ---
+# The desktop app passes it in the environment; terminal sessions use whoever is logged in
+# to the config dir (read on SessionStart / UserPromptSubmit only: one jq over .claude.json).
+acct_uuid="${CLAUDE_CODE_ACCOUNT_UUID:-}"; acct_org="${CLAUDE_CODE_ORGANIZATION_UUID:-}"
+acct_email="${CLAUDE_CODE_USER_EMAIL:-}"
+if [ -z "$acct_uuid" ]; then
+  case "$input" in
+    *'"SessionStart"'*|*'"UserPromptSubmit"'*)
+      # A set CLAUDE_CONFIG_DIR never falls back to ~: that would name the other account.
+      cfg="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+      if [ -r "$cfg" ]; then
+        IFS=$'\x1e' read -r acct_uuid acct_org acct_email < <("$JQ" -r \
+          '.oauthAccount // {} | [.accountUuid, .organizationUuid, .emailAddress] | map(. // "") | join("\u001e")' \
+          "$cfg" 2>/dev/null) || true
+      fi ;;
+  esac
+fi
+
 event_id="$(uuidgen 2>/dev/null | tr 'A-Z' 'a-z')"
 
 build() { # $1 = max string length
@@ -70,6 +88,7 @@ build() { # $1 = max string length
     --arg root "$git_root" --arg branch "$git_branch" \
     --arg cpid "$claude_pid" --arg tty "$claude_tty" --arg cpath "$claude_path" \
     --arg chain "$proc_chain" --arg envn "$env_names" --argjson max "$1" \
+    --arg auuid "$acct_uuid" --arg aorg "$acct_org" --arg aemail "$acct_email" \
     --argjson hv "$HOOK_VERSION" '
     def trunc: if type == "string" and length > $max then .[0:$max] + "…" else . end;
     def ms: (now * 1000 | floor) as $m
@@ -82,6 +101,7 @@ build() { # $1 = max string length
       git_root: $root, git_branch: $branch,
       claude_pid: (try ($cpid | tonumber) catch null), tty: $tty,
       claude_path: ($cpath | trunc),
+      account_uuid: $auuid, account_org: $aorg, account_email: ($aemail | trunc),
       proc_chain: (if $chain == "" then null else $chain | split("\u001f") | map(trunc) end),
       env_names: (if $envn == "" then null else $envn | split(" ") | map(select(. != "")) end)
     } | with_entries(select(.value != null and .value != "")))
@@ -92,7 +112,7 @@ line="$(build 400)"
 [ ${#line} -ge 3900 ] && line="$(build 120 | "$JQ" -c 'del(.env_names, .proc_chain)')"
 [ ${#line} -ge 3900 ] && line="$("$JQ" -c '{ts, event_id, hostname, hook_version, session_id,
   hook_event_name, cwd, git_root, git_branch, claude_pid, tty, notification_type, source,
-  reason, truncated: true}' <<<"$line" 2>/dev/null)"
+  reason, account_uuid, account_org, account_email, truncated: true}' <<<"$line" 2>/dev/null)"
 [ -n "$line" ] && [ ${#line} -lt 4000 ] || exit 0
 
 mkdir -p "${OUT%/*}" 2>/dev/null

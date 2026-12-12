@@ -84,6 +84,28 @@ public struct SessionStore: Codable, Equatable, Sendable {
         return ids.count
     }
 
+    /// User action: forgets every closed / presumed-dead session and its background
+    /// tasks. Returns the removed ids. A later event for one of them starts it afresh.
+    @discardableResult
+    public mutating func removeEnded() -> [String] {
+        let ids = sessions.values.filter(\.state.isEnded).map(\.id).sorted()
+        for id in ids { sessions[id] = nil }
+        let gone = Set(ids)
+        tasks = tasks.filter { !gone.contains($0.value.sessionId) }
+        return ids
+    }
+
+    public var endedCount: Int { sessions.values.filter(\.state.isEnded).count }
+
+    /// Every account seen in the stored sessions, by email then uuid (D-021).
+    public var accounts: [ClaudeAccount] {
+        var byId: [String: ClaudeAccount] = [:]
+        for s in sessions.values.sorted(by: { $0.lastEventAt < $1.lastEventAt }) {
+            if let a = s.account { byId[a.uuid] = a }
+        }
+        return byId.values.sorted { ($0.email ?? "~", $0.uuid) < ($1.email ?? "~", $1.uuid) }
+    }
+
     /// Periodic sweep (decisions.md D-011). Order of rules:
     /// 1. no event for `deadAfter` → presumed_dead (any open state)
     /// 2. an active session whose claude process is gone → presumed_dead
@@ -201,6 +223,7 @@ public struct SessionStore: Codable, Equatable, Sendable {
         set(\.transcriptPath, e.transcriptPath)
         set(\.tty, e.tty)
         set(\.claudePid, e.claudePid)
+        set(\.account, e.account)
         set(\.hostApp, e.procChain.flatMap(Self.hostApp))
         let repoPath = e.gitRoot ?? e.cwd
         set(\.repo, repoPath.map { URL(fileURLWithPath: $0).lastPathComponent })

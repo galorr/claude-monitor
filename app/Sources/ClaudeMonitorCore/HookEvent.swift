@@ -28,6 +28,8 @@ public struct HookEvent: Equatable, Sendable {
     public var tty: String?
     public var claudePid: Int?
     public var claudePath: String?
+    /// The Claude account running the session (D-021), when the hook could tell.
+    public var account: ClaudeAccount?
     public var procChain: [String]?
     public var envNames: [String]?
     public var notificationType: String?
@@ -83,6 +85,9 @@ public struct HookEvent: Equatable, Sendable {
             tty: str("tty"),
             claudePid: (obj["claude_pid"] as? NSNumber)?.intValue,
             claudePath: str("claude_path"),
+            account: str("account_uuid").map {
+                ClaudeAccount(uuid: $0, orgUuid: str("account_org"), email: str("account_email"))
+            },
             procChain: strings("proc_chain"),
             envNames: strings("env_names"),
             notificationType: str("notification_type"),

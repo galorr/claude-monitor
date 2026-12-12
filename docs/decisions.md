@@ -450,3 +450,31 @@ Interactive sessions are unaffected. Headless runs are not a target of this app.
   that shows it. The launch line is `notifications: <state>` and is repeated only on a change.
   Skipping the post also stops the thumbnail copies piling up in the temp folder (an
   attachment's file is only taken over by the system when the notification is delivered).
+
+## D-021 — Which Claude account a session runs under; clearing closed sessions
+- **Problem:** two Claude accounts on one Mac (desktop app and terminal), and nothing in the
+  list said which one a session used.
+- **Source (hook v2):** the desktop app puts `CLAUDE_CODE_ACCOUNT_UUID`,
+  `CLAUDE_CODE_ORGANIZATION_UUID` and `CLAUDE_CODE_USER_EMAIL` in the hook's environment
+  (they were already in `env_names`). Terminal and IDE sessions don't have them; the account is
+  whoever is logged in to the config dir, `${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json` →
+  `.oauthAccount` (`accountUuid`, `organizationUuid`, `emailAddress`). The env wins; the file is
+  read only on SessionStart and UserPromptSubmit (one `jq` over a ~300 KB file), so a `/login`
+  to another account shows up at the next prompt, as it really does switch the running session.
+  A set `CLAUDE_CONFIG_DIR` never falls back to `~/.claude.json` (that would name the other
+  account). Written as `account_uuid`, `account_org`, `account_email`; kept in the
+  truncated-line fallback.
+- **Stored:** `Session.account` (`ClaudeAccount`), newest event wins, late events never
+  overwrite. The uuid is the identity. The email is stored too (state.json and the user's own
+  Mongo: `account_uuid` / `account_org` / `account_email`); it's the default name.
+- **Shown:** a coloured capsule on each row with the user's label, else the email, only once
+  more than one account has been seen (with one, it's noise). Colour = a stable hash of the
+  uuid over a 6-colour palette (not `hashValue`, which changes per launch). Settings lists every
+  account seen, each with a label field (`MonitorSettings.accountLabels`, uuid → label).
+  History shows the email; Stats has "By account" (email, else uuid, else "(unknown)").
+- **Old sessions:** sessions from before hook v2 have no account until their next
+  SessionStart / prompt.
+- **Clear closed sessions:** a Settings button removes every closed and presumed-dead session
+  (also those already hidden by "Hide ended after") and their background tasks from the
+  store and the snapshot, now. Mongo keeps their history. A later event for one of them
+  creates it afresh. If the snapshot is ever lost, the events-file replay brings them back.

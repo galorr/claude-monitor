@@ -29,6 +29,17 @@ check "SessionStart has env names only" 1 '(.env_names|type=="array") and (.env_
 big=$(printf 'x%.0s' $(seq 1 20000))
 check "huge field truncated < 4KB" 1 '(tostring|length) < 4000' \
   '{"session_id":"s1","hook_event_name":"Stop","cwd":"/","last_assistant_message":"'"$big"'"}'
+# D-021: account from the desktop env, else from the config dir's .claude.json.
+mkdir -p "$TMP/cfg"
+printf '{"oauthAccount":{"accountUuid":"u-file","organizationUuid":"o-file","emailAddress":"a@file.test"}}' > "$TMP/cfg/.claude.json"
+CLAUDE_CONFIG_DIR="$TMP/cfg" check "account from config dir" 1 '.account_uuid=="u-file" and .account_email=="a@file.test" and .account_org=="o-file"' \
+  '{"session_id":"s1","hook_event_name":"SessionStart","source":"startup","cwd":"/"}'
+CLAUDE_CODE_ACCOUNT_UUID=u-env CLAUDE_CODE_USER_EMAIL=b@env.test CLAUDE_CONFIG_DIR="$TMP/cfg" check "account from env wins" 1 \
+  '.account_uuid=="u-env" and .account_email=="b@env.test"' '{"session_id":"s1","hook_event_name":"Stop","cwd":"/"}'
+CLAUDE_CONFIG_DIR="$TMP/nowhere" check "missing config: no account, line kept" 1 '(has("account_uuid")|not)' \
+  '{"session_id":"s1","hook_event_name":"UserPromptSubmit","prompt":"hi","cwd":"/"}'
+CLAUDE_CONFIG_DIR="$TMP/cfg" check "no file read on other events" 1 '(has("account_uuid")|not)' \
+  '{"session_id":"s1","hook_event_name":"Stop","cwd":"/"}'
 check "malformed input" 0 '' 'not json'
 check "empty input" 0 '' ''
 awk 'length($0) >= 4000 { print "FAIL line over 4KB"; exit 1 }' "$CLAUDE_MONITOR_EVENTS_FILE" || fail=1

@@ -130,14 +130,18 @@ public struct SessionStats: Equatable, Sendable {
     public var byState: [Bucket]
     public var bySource: [Bucket]
     public var byRepo: [Bucket]
+    /// By account email (D-021); "(unknown)" for sessions without one.
+    public var byAccount: [Bucket]
     /// Median time from entering needs_permission to the next state.
     public var medianPermissionWait: TimeInterval?
     /// Median time from done_unreviewed to reviewed (only turns that were reviewed).
     public var medianReviewDelay: TimeInterval?
 
     public init(sessions: Int, byState: [Bucket], bySource: [Bucket], byRepo: [Bucket],
-                medianPermissionWait: TimeInterval?, medianReviewDelay: TimeInterval?) {
+                medianPermissionWait: TimeInterval?, medianReviewDelay: TimeInterval?,
+                byAccount: [Bucket] = []) {
         self.sessions = sessions
+        self.byAccount = byAccount
         self.byState = byState
         self.bySource = bySource
         self.byRepo = byRepo
@@ -162,6 +166,7 @@ public enum StatsRange: String, CaseIterable, Sendable, Identifiable {
 /// Shared by every store, so Mongo and the in-memory reference agree exactly.
 public enum StatsMath {
     public static let noRepo = "(none)"
+    public static let noAccount = "(unknown)"
 
     public static func median(_ values: [Double]) -> Double? {
         guard !values.isEmpty else { return nil }
@@ -273,7 +278,8 @@ public actor InMemoryStore: PersistenceStore {
                             bySource: count { $0.source.rawValue },
                             byRepo: count { $0.repo ?? StatsMath.noRepo },
                             medianPermissionWait: StatsMath.median(waits.permission),
-                            medianReviewDelay: StatsMath.median(waits.review))
+                            medianReviewDelay: StatsMath.median(waits.review),
+                            byAccount: count { $0.account?.email ?? $0.account?.uuid ?? StatsMath.noAccount })
     }
 
     public func close() async {}

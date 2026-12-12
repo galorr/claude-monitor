@@ -136,6 +136,8 @@ public struct MongoStore: PersistenceStore {
                     "state": group("$state"),
                     "source": group("$source"),
                     "repo": group(["$ifNull": ["$repo", StatsMath.noRepo] as Document] as Document),
+                    "account": group(["$ifNull": [
+                        "$account_email", "$account_uuid", StatsMath.noAccount] as Document] as Document),
                 ] as Document] as Document,
             ] as Document,
             "cursor": [:] as Document,
@@ -194,7 +196,8 @@ public struct MongoStore: PersistenceStore {
                             bySource: buckets("source"),
                             byRepo: buckets("repo"),
                             medianPermissionWait: StatsMath.median(seconds("permission")),
-                            medianReviewDelay: StatsMath.median(seconds("review")))
+                            medianReviewDelay: StatsMath.median(seconds("review")),
+                            byAccount: buckets("account"))
     }
 
     public func close() async {
@@ -283,6 +286,9 @@ public struct MongoStore: PersistenceStore {
         doc["cwd"] = s.cwd
         doc["branch"] = s.branch
         doc["title"] = s.title
+        doc["account_uuid"] = s.account?.uuid
+        doc["account_org"] = s.account?.orgUuid
+        doc["account_email"] = s.account?.email
         doc["epic_key"] = s.epicKey
         doc["task_id"] = s.taskId
         doc["tty"] = s.tty
