@@ -196,7 +196,7 @@ func ours(_ root: JSONValue) -> [String: Int] {
         }
         #expect(try Data(contentsOf: backup) == original)
         #expect(backup.lastPathComponent.hasPrefix("settings-") && backup.pathExtension == "json")
-        #expect(e.installer.status() == .installed(version: 1))
+        #expect(e.installer.status() == .installed(version: 2))
         let attrs = try FileManager.default.attributesOfItem(atPath: e.settings.path)
         #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         let scriptAttrs = try FileManager.default.attributesOfItem(atPath: e.installer.paths.installedScript.path)
@@ -215,7 +215,7 @@ func ours(_ root: JSONValue) -> [String: Int] {
         let e = try env(settings: nil)
         #expect(e.installer.status() == .missing)
         #expect(try e.installer.install(now: now) == .written(backup: nil))
-        #expect(e.installer.status() == .installed(version: 1))
+        #expect(e.installer.status() == .installed(version: 2))
         try e.installer.uninstall(now: now)
         #expect(String(decoding: try Data(contentsOf: e.settings), as: UTF8.self) == "{}\n")
     }
@@ -262,7 +262,7 @@ func ours(_ root: JSONValue) -> [String: Int] {
         #expect(e.installer.status() == .manual)
         try e.installer.install(now: now)
         #expect(try Data(contentsOf: e.settings) == (try SettingsFixture.data("installed.json")))
-        #expect(e.installer.status() == .installed(version: 1))
+        #expect(e.installer.status() == .installed(version: 2))
     }
 
     @Test func changedScriptMakesItOutdated() throws {
@@ -271,7 +271,7 @@ func ours(_ root: JSONValue) -> [String: Int] {
         try Data("#!/bin/bash\nHOOK_VERSION=0\n".utf8).write(to: e.installer.paths.installedScript)
         #expect(e.installer.status() == .outdated("newer script in the app"))
         try e.installer.install(now: now)
-        #expect(e.installer.status() == .installed(version: 1))
+        #expect(e.installer.status() == .installed(version: 2))
     }
 
     @Test func noBundledScriptRefusesToInstall() throws {

@@ -15,6 +15,9 @@ public final class MonitorEngine: @unchecked Sendable {
         public var notify: [Session]
         /// Sessions touched since the last update (all of them on the first), for the Mongo sync.
         public var changed: [Session]
+        /// Accounts seen in the stored sessions (D-021), and how many sessions have ended.
+        public var accounts: [ClaudeAccount]
+        public var endedCount: Int
     }
 
     public typealias Listener = @Sendable (Update) -> Void
@@ -76,6 +79,18 @@ public final class MonitorEngine: @unchecked Sendable {
             record(ids.map { StateChange(sessionId: $0, from: .doneUnreviewed, to: .reviewed, at: at) })
             persist()
             publish(changed: ids)
+        }
+    }
+
+    /// "Clear closed sessions": drops every ended session from the list and the snapshot.
+    /// Mongo keeps their history.
+    public func clearEnded() {
+        queue.async { [self] in
+            let ids = snapshot.store.removeEnded()
+            guard !ids.isEmpty else { return }
+            log.log("cleared \(ids.count) ended sessions")
+            persist()
+            publish()
         }
     }
 
@@ -268,7 +283,9 @@ public final class MonitorEngine: @unchecked Sendable {
                          tasks: snapshot.store.visibleTasks(now: at),
                          artifacts: snapshot.store.visibleArtifacts,
                          notify: notify,
-                         changed: changed.compactMap { snapshot.store.sessions[$0] }))
+                         changed: changed.compactMap { snapshot.store.sessions[$0] },
+                         accounts: snapshot.store.accounts,
+                         endedCount: snapshot.store.endedCount))
     }
 
     private func startWatching() {

@@ -190,6 +190,7 @@ struct SessionListView: View {
                    inEpic: inEpic,
                    showHistory: model.isMongoConfigured,
                    cpuPercent: model.cpuBadge(for: session),
+                   account: model.accountBadge(for: session),
                    onOpen: { model.open(session) },
                    onHistory: { model.showHistory(session) },
                    onMarkReviewed: { model.markReviewed(session) })
@@ -249,6 +250,23 @@ struct SettingsPanel: View {
                     value: binding(\.deadAfterHours), in: 1...72)
             Stepper("Hide ended sessions after \(model.settings.hideEndedAfterHours) h",
                     value: binding(\.hideEndedAfterHours), in: 1...168)
+            Button(model.endedCount == 0 ? "No closed sessions to clear"
+                   : "Clear closed sessions (\(model.endedCount))") { model.clearEndedSessions() }
+                .disabled(model.endedCount == 0)
+                .help("Removes closed and presumed-dead sessions from the list now. Their Mongo history stays.")
+            if !model.accounts.isEmpty {
+                Divider().padding(.vertical, 4)
+                Text("Accounts").foregroundStyle(.secondary)
+                ForEach(model.accounts, id: \.uuid) { account in
+                    AccountLabelField(account: account, label: Binding(
+                        get: { model.settings.accountLabels[account.uuid] ?? "" },
+                        set: { model.setAccountLabel(account.uuid, $0) }))
+                }
+                if model.accounts.count == 1 {
+                    Text("A badge shows on each session once a second account is seen.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Divider().padding(.vertical, 4)
             Toggle("Process alerts", isOn: binding(\.processAlertsEnabled))
                 .help("Shells and servers started by Claude that burn CPU, outlive their session or run for hours")
@@ -297,6 +315,45 @@ struct SettingsPanel: View {
     }
 }
 
+/// One account in Settings: its colour, a label to type, the email (D-021).
+struct AccountLabelField: View {
+    let account: ClaudeAccount
+    @Binding var label: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(AccountBadge.palette[account.colorIndex(AccountBadge.palette.count)])
+                .frame(width: 8, height: 8)
+            TextField("Label", text: $label)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 110)
+            Text(account.email ?? String(account.uuid.prefix(8)))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+        .help("Label shown on this account's sessions (empty = the email)")
+    }
+}
+
+/// Small coloured capsule naming the session's account (D-021).
+struct AccountBadge: View {
+    static let palette: [Color] = [.blue, .green, .orange, .pink, .teal, .indigo]
+    let label: String
+    let colorIndex: Int
+
+    var body: some View {
+        let color = Self.palette[colorIndex % Self.palette.count]
+        Text(label)
+            .font(.caption2.weight(.medium))
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .foregroundStyle(color)
+            .background(Capsule().fill(color.opacity(0.15)))
+            .help("Claude account")
+    }
+}
+
 /// macOS is dropping the app's notifications (D-020): says so, with the way to fix it.
 struct NotificationWarning: View {
     let text: String
@@ -325,6 +382,8 @@ struct SessionRow: View {
     var showHistory = false
     /// CPU of the session's processes, when high enough to show (D-018).
     var cpuPercent: Double?
+    /// Shown when more than one Claude account is in use (D-021).
+    var account: (label: String, colorIndex: Int)?
     var onOpen: () -> Void = {}
     var onHistory: () -> Void = {}
     let onMarkReviewed: () -> Void
@@ -343,6 +402,9 @@ struct SessionRow: View {
                     Text(session.displayRepo).fontWeight(inEpic ? .regular : .semibold).lineLimit(1)
                     if !inEpic, let detail = branchDetail {
                         Text(detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                    if let account {
+                        AccountBadge(label: account.label, colorIndex: account.colorIndex)
                     }
                     Spacer()
                     Text(session.lastEventAt, style: .relative)
@@ -428,7 +490,8 @@ struct HistoryView: View {
                 if let title = model.session.title {
                     Text(title)
                 }
-                Text([model.session.branch, String(model.session.id.prefix(8))].compactMap { $0 }.joined(separator: " · "))
+                Text([model.session.branch, model.session.account?.email,
+                      String(model.session.id.prefix(8))].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -498,6 +561,7 @@ struct StatsView: View {
                         buckets("By state", stats.byState)
                         buckets("By source", stats.bySource)
                         buckets("By repo", stats.byRepo)
+                        buckets("By account", stats.byAccount)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

@@ -92,6 +92,32 @@ public struct EpicRef: Equatable, Sendable {
     }
 }
 
+/// Which Claude account a session runs under (D-021). `uuid` is the identity;
+/// the email only names it until the user gives it a label.
+public struct ClaudeAccount: Codable, Equatable, Hashable, Sendable {
+    public var uuid: String
+    public var orgUuid: String?
+    public var email: String?
+
+    public init(uuid: String, orgUuid: String? = nil, email: String? = nil) {
+        self.uuid = uuid
+        self.orgUuid = orgUuid
+        self.email = email
+    }
+
+    /// The user's label, else the email, else the start of the uuid.
+    public func label(_ settings: MonitorSettings) -> String {
+        if let l = settings.accountLabels[uuid]?.trimmingCharacters(in: .whitespaces), !l.isEmpty { return l }
+        return email ?? String(uuid.prefix(8))
+    }
+
+    /// Stable index into a palette of `count` colours (not `hashValue`: it changes per launch).
+    public func colorIndex(_ count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return uuid.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fff_ffff } % count
+    }
+}
+
 public struct Session: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var cwd: String?
@@ -108,6 +134,8 @@ public struct Session: Codable, Equatable, Sendable, Identifiable {
     public var transcriptPath: String?
     /// `/rename` name, else Claude Code's auto title (D-019).
     public var title: String?
+    /// Claude account (D-021); nil for sessions seen before hook v2.
+    public var account: ClaudeAccount?
     public var state: SessionState
     public var lastEventAt: Date
     public var lastMessage: String?
@@ -161,6 +189,8 @@ public struct MonitorSettings: Codable, Equatable, Sendable {
     public var cpuAlertPercent = 150
     public var cpuAlertMinutes = 2
     public var longShellHours = 3
+    /// Names the user gave to accounts, by account uuid (D-021).
+    public var accountLabels: [String: String] = [:]
 
     public init() {}
 
@@ -179,6 +209,7 @@ public struct MonitorSettings: Codable, Equatable, Sendable {
         cpuAlertPercent = try c.decodeIfPresent(Int.self, forKey: .cpuAlertPercent) ?? d.cpuAlertPercent
         cpuAlertMinutes = try c.decodeIfPresent(Int.self, forKey: .cpuAlertMinutes) ?? d.cpuAlertMinutes
         longShellHours = try c.decodeIfPresent(Int.self, forKey: .longShellHours) ?? d.longShellHours
+        accountLabels = try c.decodeIfPresent([String: String].self, forKey: .accountLabels) ?? d.accountLabels
     }
 
     public var staleAfter: TimeInterval { TimeInterval(staleAfterMinutes * 60) }
