@@ -3,7 +3,7 @@
 macOS menu-bar app that tracks local Claude Code sessions (terminal + desktop).
 Full spec: `docs/SPEC.md`. Deviations and choices: `docs/decisions.md` (log every one).
 
-**Current phase:** all spec phases (0–5) are done; D-017 added background/artifact sections; D-018 added process CPU per session; D-019 names sessions by their Claude Code title; D-020 warns when macOS blocks the notifications; D-021 shows the Claude account per session and adds "Clear closed sessions". D-022 adds the weekly "What shipped" window, the Unchecked marker, the interruptions stats, and counts worktrees under their main repo.
+**Current phase:** all spec phases (0–5) are done; D-017 added background/artifact sections; D-018 added process CPU per session; D-019 names sessions by their Claude Code title; D-020 warns when macOS blocks the notifications; D-021 shows the Claude account per session and adds "Clear closed sessions". D-022 adds the weekly "What shipped" window, the Unchecked marker, the interruptions stats, and counts worktrees under their main repo. D-023 attributes old sessions to the right account from the desktop app's files and the transcripts.
 
 ## Rules
 - Work phase by phase. Stop at each phase end with test instructions, then commit.

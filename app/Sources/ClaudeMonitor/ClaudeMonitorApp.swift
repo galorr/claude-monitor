@@ -89,7 +89,8 @@ final class AppModel: ObservableObject {
     init() {
         paths = AppPaths.standard()
         log = AppLog(url: paths.logFile)
-        engine = MonitorEngine(paths: paths, log: log)
+        let accounts = AccountDirectory()
+        engine = MonitorEngine(paths: paths, log: log, accountDirectory: accounts)
         settings = Self.loadSettings()
         mongoURI = Keychain.read(account: Self.mongoAccount)
         mongoURIDraft = mongoURI ?? ""
@@ -97,7 +98,9 @@ final class AppModel: ObservableObject {
         collapsedSections = Set(UserDefaults.standard.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
 
         let box = WeakBox<AppModel>()
-        sync = SyncEngine(paths: paths, log: log) { status in
+        var syncOptions = SyncEngine.Options()
+        syncOptions.accountDirectory = accounts
+        sync = SyncEngine(paths: paths, log: log, options: syncOptions) { status in
             Task { @MainActor in box.value?.mongoStatus = status }
         }
         box.value = self

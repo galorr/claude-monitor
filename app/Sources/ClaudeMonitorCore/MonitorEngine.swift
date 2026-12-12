@@ -39,14 +39,13 @@ public final class MonitorEngine: @unchecked Sendable {
     static let pollInterval: DispatchTimeInterval = .seconds(2)
     static let sweepInterval: DispatchTimeInterval = .seconds(60)
 
-    /// Login of a config dir's state file (D-022); injectable so tests never read ~.
-    private let loginAccount: @Sendable (String) -> ClaudeAccount?
+    private let accountDirectory: AccountDirectory?
 
     public init(paths: AppPaths, log: AppLog,
                 isAlive: @escaping @Sendable (Int) -> Bool = MonitorEngine.processIsAlive,
                 now: @escaping @Sendable () -> Date = { Date() },
-                loginAccount: @escaping @Sendable (String) -> ClaudeAccount? = ClaudeConfig.account(stateFile:)) {
-        self.loginAccount = loginAccount
+                accountDirectory: AccountDirectory? = nil) {
+        self.accountDirectory = accountDirectory
         self.paths = paths
         self.log = log
         self.isAlive = isAlive
@@ -231,10 +230,9 @@ public final class MonitorEngine: @unchecked Sendable {
     }
 
     private var repoByCwd: [String: String] = [:]
-    private var accountByConfigDir: [String: (account: ClaudeAccount?, at: Date)] = [:]
 
-    /// Main repo of each touched session, and the config dir's login for sessions the
-    /// hook gave no account (D-022). File reads are cached (repo per cwd, login 5 min).
+    /// Main repo of each touched session, and for sessions the hook gave no account, the
+    /// one the desktop app's files or the transcript name (D-023). Lookups are cached.
     private func refreshDerived(_ ids: Set<String>) -> Bool {
         var changed = false
         for id in ids {
@@ -246,19 +244,16 @@ public final class MonitorEngine: @unchecked Sendable {
                     if let repo { repoByCwd[cwd] = repo }
                 }
             }
-            let fallback = s.account == nil ? configAccount(transcriptPath: s.transcriptPath) : nil
+            var fallback: ClaudeAccount?
+            if let a = s.account, a.inferred != true {
+                accountDirectory?.learn(a)
+            } else {
+                // D-023: desktop files / transcript first; the current login only as a last guess.
+                fallback = accountDirectory?.account(sessionId: id, transcriptPath: s.transcriptPath, cwd: s.cwd)
+            }
             if snapshot.store.setDerived(id, sourceRepo: repo, fallbackAccount: fallback) { changed = true }
         }
         return changed
-    }
-
-    private func configAccount(transcriptPath: String?) -> ClaudeAccount? {
-        let dir = ClaudeConfig.configDir(transcriptPath: transcriptPath) ?? NSHomeDirectory() + "/.claude"
-        let at = now()
-        if let cached = accountByConfigDir[dir], at.timeIntervalSince(cached.at) < 300 { return cached.account }
-        let account = loginAccount(ClaudeConfig.stateFile(configDir: dir))
-        accountByConfigDir[dir] = (account, at)
-        return account
     }
 
     private func sweep() {
