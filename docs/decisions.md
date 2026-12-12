@@ -519,3 +519,8 @@ Interactive sessions are unaffected. Headless runs are not a target of this app.
   keeps `tool_name`, the scalar fields of `tool_input` / `tool_response` (120 chars) and
   `gitOperation`, instead of dropping them. 1,661 PostToolUse lines in the log had lost their
   tool name that way (large Edit patches), which would have hidden edits and PRs.
+- **Settings scroll (follow-up):** with the Accounts list and the clear button, Settings no
+  longer fit under a long list. It now sits in a ScrollView sized to its measured height,
+  capped to the screen's visible height minus the list (≤ 520), header and footer (at least
+  220 pt), the same measure-then-cap trick as the list (a bare ScrollView collapses to zero in
+  the MenuBarExtra window).
